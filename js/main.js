@@ -2549,4 +2549,3 @@ if (tunerUI && !(flat && device.ios)) video.controls = false; // elsewhere the T
 dispatchEvent(new Event('o3xr-ready'));
 
 // Classic page → Tuner view
-$('tunerViewBtn')?.addEventListener('click', () => { try { localStorage.setItem('tuner.ui', 'tuner'); } catch { /* fine */ } location.reload(); });

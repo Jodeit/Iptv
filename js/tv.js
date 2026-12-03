@@ -964,7 +964,6 @@ function initTV() {
       const mk = (label, fn, cls = 'btn ghost') => { const b = el('button', cls, esc(label)); b.onclick = fn; extra.append(b); };
       if (!WEB && a) mk('Unlink this TV', async () => { await T().forgetCopies(); P().signOut(a.id); dismissed = false; closeHome(); runSetup(); });
       if (!WEB && !a) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
-      if (WEB) mk('Switch to the classic view', () => { try { localStorage.setItem('tuner.ui', 'classic'); } catch { /* fine */ } location.reload(); });
       if (extra.children.length) bodyEl.append(extra);
     }
   }
