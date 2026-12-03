@@ -20,6 +20,7 @@ import { VERSION } from './version.js';
 import { logEvent } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex } from './tv-wall.js';
+import { installBackToMenu } from './back-nav.js';
 
 if (/TunerTV/.test(navigator.userAgent) || window.__tunerWeb) initTV();
 
@@ -2281,6 +2282,13 @@ function initTV() {
   }
   // ---------- Touch (Tuner view in a browser) ----------
   if (WEB) {
+    // The browser's Back button while watching opens the menu instead of leaving the site (the Quest app has its own Back).
+    if (!/TunerQuest/.test(navigator.userAgent)) {
+      installBackToMenu({
+        watching: () => (screen() === 'player' || screen() === 'controls') && !!O()?.state.current,
+        toMenu: () => { if (screen() === 'controls') closeControls(); openHome({ menu: true }); },
+      });
+    }
     // Rows play on a tap; a long press favorites (the remote's "hold OK")
     let pressTimer = 0, swallow = false;
     bodyEl.addEventListener('pointerdown', (e) => {

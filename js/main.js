@@ -18,6 +18,7 @@ import { GalleryView } from './gallery.js';
 import { Similar, indexCatalog, matchCatalog, combineRecommendations } from './similar.js';
 import { findLatestSources } from './source-finder.js';
 import { TV_WALLS, TV_WALL_DEFAULT } from './tv-wall.js';
+import { installBackToMenu } from './back-nav.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1888,6 +1889,19 @@ for (const b of document.querySelectorAll('.pip-btn')) {
   b.onclick = (e) => { e.stopPropagation(); popOut(); };
 }
 $('guideOpen').onclick = () => { gallery.close(); guideView.open(); };
+// The browser's Back button while the picture fills the page: back to the guide or the posters, not the site before.
+if (!tunerUI) {
+  installBackToMenu({
+    watching: () => !!state.current && !guideView.isOpen() && !gallery.isOpen(),
+    toMenu: () => {
+      const k = kindOf(state.current);
+      if (k === 'movie' || k === 'series') { guideView.close(); gallery.open(k); }
+      else if (guide.available()) { gallery.close(); guideView.open(); }
+      else { togglePanel(true); setTab('channels'); }
+      syncMini();
+    },
+  });
+}
 $('miniClose').onclick = () => { miniHidden = true; syncMini(); };
 $('miniFull').onclick = () => { miniHidden = false; guideView.close(); gallery.close(); };
 // Resize the pop-out from its bottom-left corner (it's anchored bottom-right).
