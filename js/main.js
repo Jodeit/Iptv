@@ -1498,14 +1498,18 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
   if (castCtl.connected) return castCurrent(ch, startAt);
   if (window.TunerQuest) return playQuest(ch, startAt); // the Quest app plays it natively
   if (startAt) toast(`Resuming at ${fmtDuration(startAt)}`);
-  // A TV that has shown it cannot decode some audio formats goes straight to the MKV engine (which converts them) for a
-  // Matroska file that has one, rather than playing silent for a few seconds first.
+  // A device that has shown it cannot decode some audio formats (a TV, or a browser such as Quest Browser or Chrome)
+  // goes straight to the MKV engine (which converts them) for a Matroska file that has one, rather than playing
+  // silent for a few seconds first and converting every time.
   let hint = {};
-  if (isTV && kindOf(ch) !== 'live' && /\.mkv(\?|$)/i.test(ch.url) && localStorage.getItem('tuner.convertAudio') === '1') {
+  if (kindOf(ch) !== 'live' && /\.mkv(\?|$)/i.test(ch.url) && localStorage.getItem('tuner.convertAudio') === '1') {
     const p = await probe(sources[0].src).catch(() => null);
     const streams = (p?.content?.streams?.length ? p.content.streams : p?.content?.codecs || []).join(' ');
     if (state.current !== ch) return;
-    if (/E-AC-3|AC-3|DTS|TrueHD/i.test(streams)) hint = { engine: 'mkv', forceTranscode: true };
+    if (/E-AC-3|AC-3|DTS|TrueHD/i.test(streams)) {
+      hint = { engine: 'mkv', forceTranscode: true };
+      import('./audio-transcode.js').then((t) => t.warmUp((l) => player.log(l))).catch(() => {}); // the decoder starts loading while the file opens
+    }
   }
   const live = kindOf(ch) === 'live';
   let ok = await player.load(sources, { startAt, live, ...hint });
@@ -2479,7 +2483,7 @@ window.o3xr = {
       const at = video.currentTime;
       import('./audio-transcode.js').then((t) => t.warmUp((l) => player.log(l))).catch(() => {}); // start the decoder download now, in parallel
       const ok = await player.switchEngine('mkv', at, { forceTranscode: true }).catch(() => false); // the built-in player just proved it cannot decode this audio
-      if (ok) { try { localStorage.setItem('tuner.convertAudio', '1'); } catch { /* fine */ } } // remember: this TV needs it
+      if (ok) { try { localStorage.setItem('tuner.convertAudio', '1'); } catch { /* fine */ } } // remember: this device needs it
       else await player.switchEngine('native', at).catch(() => {});
       return !!ok;
     },
