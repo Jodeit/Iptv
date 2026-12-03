@@ -264,6 +264,8 @@ export async function xtreamAccount(xt, proxify = (u) => u) {
     expires: info.exp_date ? new Date(info.exp_date * 1000) : null,
     active: info.active_cons != null ? +info.active_cons : null,
     max: info.max_connections != null ? +info.max_connections : null,
+    formats: Array.isArray(info.allowed_output_formats) ? info.allowed_output_formats : null,
+    trial: info.is_trial != null ? String(info.is_trial) === '1' : null,
   };
 }
 

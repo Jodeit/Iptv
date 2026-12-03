@@ -1498,11 +1498,33 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
     ms: Math.round(performance.now() - playStart), engine: player.lastEngine || null,
     tried: player.report.filter((l) => l.includes('✗')).slice(-4),
   }, { dedupe: false });
+  if (!ok && state.current === ch) logRefusedAccount(ch);
   if (ok && state.current === ch) {
     theater.setVideoActive(true);
     updateAspect();
     syncPlayButton();
   }
+}
+
+// A refused stream on an Xtream account: what the panel says about the account, and where the stream points compared
+// with the login server (host, port and file type only: the login and password are never logged). Once per account
+// and kind of channel per page load.
+const accountLogged = new Set();
+async function logRefusedAccount(ch) {
+  const xt = state.source?.url && parseXtream(state.source.url);
+  if (!xt || !/\b(401|403|406|451|456|458)\b/.test(player.report.slice(-12).join(' '))) return;
+  const key = `${xt.server}|${xt.username}|${kindOf(ch)}`;
+  if (accountLogged.has(key)) return;
+  accountLogged.add(key);
+  // Written without "http://", so the log's address filter keeps it
+  const shape = (u) => { try { const x = new URL(u); return `${x.protocol.replace(':', '')} ${x.host} · ${x.pathname.split('/').length - 1} path parts · ${(x.pathname.match(/\.\w{2,5}$/) || ['no extension'])[0]}`; } catch { return '?'; } };
+  const facts = { kind: kindOf(ch), loginServer: (() => { try { return new URL(xt.server).host; } catch { return '?'; } })(), stream: shape(ch.url),
+    alternates: streamCandidates(ch).map((c) => shape(c.hint)).filter((v, i, a) => a.indexOf(v) === i), pageIs: location.protocol };
+  try {
+    const a = await xtreamAccount(xt, proxyPlan(xt.server) === 'direct' ? undefined : proxied);
+    Object.assign(facts, { status: a.status, connections: `${a.active ?? '?'} of ${a.max ?? '?'}`, formats: a.formats, trial: a.trial, expires: a.expires?.toISOString().slice(0, 10) || null });
+  } catch (err) { facts.accountCheck = err.message; }
+  logEvent('play', `account after refusal (${state.source?.name || 'playlist'})`, facts, { dedupe: false });
 }
 
 // ---------- Episode picker ----------
