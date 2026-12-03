@@ -10,6 +10,7 @@ export class Cast {
   constructor({ onChange = () => {} } = {}) {
     this.onChange = onChange;
     this.state = 'unavailable';
+    this.remoteListeners = new Set();
     if (!/Chrome\//.test(navigator.userAgent) || /iPhone|iPad|CriOS/.test(navigator.userAgent)) return;
     window.__onGCastApiAvailable = (ok) => { if (ok) this.init(); };
     const s = document.createElement('script');
@@ -29,6 +30,8 @@ export class Cast {
     // The TV's player, for play/pause and seeking from this page while casting
     this.remote = new cast.framework.RemotePlayer();
     this.remoteCtl = new cast.framework.RemotePlayerController(this.remote);
+    // Paused, volume, the title on the TV: tells the phone's remote bar to repaint
+    this.remoteCtl.addEventListener(cast.framework.RemotePlayerEventType.ANY_CHANGE, () => { for (const f of this.remoteListeners) f(); });
     const map = { NO_DEVICES_AVAILABLE: 'unavailable', NOT_CONNECTED: 'idle', CONNECTING: 'connecting', CONNECTED: 'connected' };
     const update = () => { this.state = map[ctx.getCastState()] || 'idle'; this.onChange(this.state); };
     ctx.addEventListener(cast.framework.CastContextEventType.CAST_STATE_CHANGED, update);
@@ -51,6 +54,17 @@ export class Cast {
 
   get paused() { return !!this.remote?.isPaused; }
   playOrPause() { if (this.remote?.isMediaLoaded) this.remoteCtl.playOrPause(); }
+  // The TV's volume, 0 to 1, or null when the receiver doesn't say
+  get volume() { return this.remote?.canControlVolume ? this.remote.volumeLevel : null; }
+  // A step up (positive) or down (negative), kept between 0 and 1
+  volumeBy(d) {
+    const r = this.remote;
+    if (!r?.canControlVolume) return;
+    r.volumeLevel = Math.max(0, Math.min(1, Math.round((r.volumeLevel + d) * 100) / 100));
+    this.remoteCtl.setVolumeLevel();
+  }
+  onRemote(f) { this.remoteListeners.add(f); }
+
   // Seconds forward (or back, if negative), kept inside the item
   seekBy(seconds) {
     const r = this.remote;

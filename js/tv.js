@@ -275,6 +275,70 @@ function initTV() {
     T().play(list[(i + dir + list.length) % list.length]);
   }
 
+  // ---------- Casting: this screen is the TV's guide and remote ----------
+  // While a Chromecast plays, picking a channel sends it to the TV and the guide stays open here, with a bar at the
+  // bottom for what is on, play/pause, channel or skip, the TV's volume, and stop casting.
+  const casting = () => T()?.cast?.state() === 'connected';
+  const castBar = el('div', 'cast-bar hidden');
+  castBar.innerHTML = '<img class="cb-logo" alt="" referrerpolicy="no-referrer"><div class="cb-main"><small class="cb-dev"></small><b class="cb-name"></b><small class="cb-now"></small></div>'
+    + '<div class="cb-btns"><button data-a="back"></button><button data-a="play" class="cb-play"></button><button data-a="fwd"></button>'
+    + '<span class="cb-vol"><button data-a="voldown" aria-label="TV volume down">−</button><small class="cb-level"></small><button data-a="volup" aria-label="TV volume up">+</button></span>'
+    + '<button data-a="stop" class="cb-stop" aria-label="Stop casting" title="Stop casting">✕</button></div>';
+  document.body.append(castBar);
+  const setBtn = (a, label, aria) => { const b = castBar.querySelector(`[data-a="${a}"]`); b.textContent = label; b.setAttribute('aria-label', aria); b.title = aria; };
+  function paintCastBar() {
+    const cast = T()?.cast, on = WEB && casting();
+    castBar.classList.toggle('hidden', !on);
+    html.classList.toggle('cast-remote', on);
+    if (!on) return;
+    const c = O().state.current, live = !c || kindOf(c) === 'live';
+    castBar.querySelector('.cb-dev').textContent = `On ${cast.device()}`;
+    castBar.querySelector('.cb-name').textContent = c ? (c.clean || cleanName(c.name)) : 'Pick a channel to watch on the TV';
+    const nn = c && live && T().guide.nowNext(c);
+    castBar.querySelector('.cb-now').textContent = nn?.now ? `${nn.now.title} · until ${fmtClock(nn.now.stop)}` : '';
+    const logo = castBar.querySelector('.cb-logo');
+    if (c?.logo) { if (logo.getAttribute('src') !== c.logo) logo.src = c.logo; } else logo.removeAttribute('src');
+    if (live) { setBtn('back', '⏮', 'Previous channel'); setBtn('fwd', '⏭', 'Next channel'); } else { setBtn('back', '↺10', 'Back 10 seconds'); setBtn('fwd', '30↻', 'Forward 30 seconds'); }
+    for (const a of ['back', 'play', 'fwd']) castBar.querySelector(`[data-a="${a}"]`).disabled = !c;
+    setBtn('play', cast.paused() ? '▶' : '⏸', cast.paused() ? 'Play' : 'Pause');
+    const v = cast.volume();
+    castBar.querySelector('.cb-vol').classList.toggle('hidden', v == null);
+    if (v != null) castBar.querySelector('.cb-level').textContent = `${Math.round(v * 100)}`;
+  }
+  castBar.addEventListener('click', (e) => {
+    const a = e.target.closest?.('button')?.dataset.a, cast = T()?.cast;
+    if (!a || !cast) return;
+    const c = O().state.current, live = !c || kindOf(c) === 'live';
+    if (a === 'play') cast.playOrPause();
+    else if (a === 'back' || a === 'fwd') {
+      if (live) { surf(a === 'back' ? -1 : 1); markRowsPlaying(); } else cast.seekBy(a === 'back' ? -10 : 30);
+    } else if (a === 'voldown' || a === 'volup') cast.volumeBy(a === 'volup' ? 0.05 : -0.05);
+    else if (a === 'stop') cast.toggle(); // the picture carries on here, from where the TV got to
+    setTimeout(paintCastBar, 0);
+  });
+  // The rows' "playing" mark, after a channel changed without Home closing
+  function markRowsPlaying() {
+    const cur = O().state.current;
+    for (const r of bodyEl.querySelectorAll('.tvh-row[data-i]')) { const ch = listCache[+r.dataset.i]; r.classList.toggle('playing', !!ch && (ch === cur || ch._real === cur)); }
+    paintCastBar();
+  }
+  // A channel picked from Home: to the TV with the guide left open while casting, else Home closes onto the picture.
+  function playFromHome(ch) {
+    if (WEB && casting()) { T().play(ch._real || ch); markRowsPlaying(); return; }
+    closeHome();
+    T().play(ch._real || ch);
+  }
+  // A film or episode started from its page or the controls: back to the guide, since the picture is on the TV.
+  const backToGuideIfCasting = () => { if (WEB && casting() && screen() === 'player') openHome({ menu: true, keepTab: true }); };
+  let castWasOn = false;
+  function onCastState(st) {
+    const on = st === 'connected';
+    if (on && !castWasOn && WEB) setTimeout(() => { if (screen() === 'player') openHome({ menu: true }); }, 0); // just connected: show the guide
+    castWasOn = on;
+    paintCastBar();
+  }
+  setInterval(() => { if (!castBar.classList.contains('hidden')) paintCastBar(); }, 5000); // guide data arrives late, programmes change
+
   // ---------- Player overlay ----------
   let osdTimer = 0, osdTick = 0;
   // "EN - Stick - S02E03 - Chip Off the Old Butch" → { title: "Stick", sub: "S02E03 · Chip Off the Old Butch" }
@@ -444,7 +508,7 @@ function initTV() {
       c.onclick = () => cast.toggle();
       cast.paint(c, cast.state());
       castIcon = c;
-      if (!castHooked) { castHooked = true; cast.onChange((st) => { if (castIcon) cast.paint(castIcon, st); }); }
+      if (!castHooked) { castHooked = true; cast.onChange((st) => { if (castIcon) cast.paint(castIcon, st); onCastState(st); }); cast.onRemote?.(paintCastBar); onCastState(cast.state()); }
       tabsEl.append(c); // next to the profile, so it never scrolls out of sight on a phone
     }
     for (const [k, label] of defs) {
@@ -1775,6 +1839,7 @@ function initTV() {
         const ep = epsData.list[+b.dataset.e], p = T().vod.progress(ep);
         closeControls();
         T().vod.play(ep, p && p.t > 30 && p.t < p.d - 60 ? p.t : 0);
+        backToGuideIfCasting();
       };
     }
     if (controlsMenu === 'eps' && epsData && epsFocusNow) { epsFocusNow = false; const row = controls.querySelector('.tvc-eps .tvd-ep.now') || controls.querySelector('.tvc-eps .tvd-ep'); row?.focus(); row?.scrollIntoView({ block: 'center' }); }
@@ -1817,7 +1882,7 @@ function initTV() {
     document.activeElement?.blur?.();
     if (viaBack && vodReturn) { vodReturn = false; openHome({ keepTab: true }); }
   }
-  const playFromDetail = (item, at) => { vodReturn = false; closeDetail(false); T().vod.play(item, at || 0); };
+  const playFromDetail = (item, at) => { vodReturn = false; closeDetail(false); T().vod.play(item, at || 0); backToGuideIfCasting(); };
   function paintDetail() {
     const item = dItem;
     if (!item) return;
@@ -2239,7 +2304,7 @@ function initTV() {
         if (tab === 'search') searchRestoreI = +t.dataset.i;
         openVod(ch, +t.dataset.i);
       }
-      else if (ch) { closeHome(); T().play(ch._real || ch); }
+      else if (ch) playFromHome(ch);
     }
     holdFired = false;
   }, true);
@@ -2322,7 +2387,7 @@ function initTV() {
         if (tab === 'search') searchRestoreI = +t.dataset.i;
         openVod(ch, +t.dataset.i);
       }
-      else if (ch) { closeHome(); T().play(ch._real || ch); }
+      else if (ch) playFromHome(ch);
     });
     // Visible Back / Close, since there is no Back key
     const mkBtn = (cls, label, fn) => { const b = el('button', `web-btn ${cls}`, label); b.onclick = fn; document.body.append(b); return b; };

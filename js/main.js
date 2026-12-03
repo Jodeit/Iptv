@@ -2379,6 +2379,12 @@ window.o3xr = {
       device: () => castCtl.deviceName,
       toggle: toggleCast,
       seekBy: (s) => castCtl.seekBy(s),
+      // For the remote bar the phone shows while casting (js/tv.js)
+      paused: () => castCtl.paused,
+      playOrPause: () => castCtl.playOrPause(),
+      volume: () => castCtl.volume,
+      volumeBy: (d) => castCtl.volumeBy(d),
+      onRemote: (f) => castCtl.onRemote(f),
       paint: paintCastIcon,
       icon: CAST_ICON,
       onChange: (f) => castListeners.add(f),
