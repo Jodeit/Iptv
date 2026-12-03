@@ -114,7 +114,15 @@ export default {
       if (!env.PROFILES) return text('No log storage (KV binding PROFILES) is set up', 503);
       let all = [];
       try { all = JSON.parse((await env.PROFILES.get('log:recent')) || '[]'); } catch { all = []; }
-      const lines = all.map((e) => `${new Date(e.t).toISOString().replace('T', ' ').slice(0, 19)}Z  v${e.v}  ${e.d}  ${e.k}  ${e.m}${e.x ? `  ${e.x}` : ''}${/^(player|audio|silent)$/.test(e.k) ? '' : `  [${e.ua}]`}`);
+      const k = searchParams.get('k'); // ?k=switch,play shows just those kinds
+      // Times in the owner's zone (Central) unless ?tz= names another, e.g. ?tz=UTC
+      const tz = searchParams.get('tz') || 'America/Chicago';
+      let when;
+      try {
+        const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+        when = (t) => { const p = Object.fromEntries(f.formatToParts(new Date(t)).map((x) => [x.type, x.value])); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${p.timeZoneName}`; };
+      } catch { when = (t) => `${new Date(t).toISOString().replace('T', ' ').slice(0, 19)}Z`; }
+      const lines = all.filter((e) => !k || k.split(',').includes(e.k)).map((e) => `${when(e.t)}  v${e.v}  ${e.d}  ${e.k}  ${e.m}${e.x ? `  ${e.x}` : ''}${/^(player|audio|silent)$/.test(e.k) ? '' : `  [${e.ua}]`}`);
       return text(lines.length ? lines.join('\n') : 'No problems reported yet.', 200, { 'cache-control': 'no-store' });
     }
     if (pathname.startsWith('/api/')) {

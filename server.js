@@ -184,7 +184,15 @@ function handler(req, res) {
   if (pathname === '/proxy/health') return send(res, 200, 'ok');
   if (pathname === '/logs') {
     handleProfileApi({ method: 'GET', path: '/api/logs', body: null, ip: '' }, fileStore).then((out) => {
-      const lines = (out.body || []).map((e) => `${new Date(e.t).toISOString().replace('T', ' ').slice(0, 19)}Z  v${e.v}  ${e.d}  ${e.k}  ${e.m}${e.x ? `  ${e.x}` : ''}`);
+      const k = searchParams.get('k');
+      // Times in the owner's zone (Central) unless ?tz= names another, e.g. ?tz=UTC
+      const tz = searchParams.get('tz') || 'America/Chicago';
+      let when;
+      try {
+        const f = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+        when = (t) => { const p = Object.fromEntries(f.formatToParts(new Date(t)).map((x) => [x.type, x.value])); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${p.timeZoneName}`; };
+      } catch { when = (t) => `${new Date(t).toISOString().replace('T', ' ').slice(0, 19)}Z`; }
+      const lines = (out.body || []).filter((e) => !k || k.split(',').includes(e.k)).map((e) => `${when(e.t)}  v${e.v}  ${e.d}  ${e.k}  ${e.m}${e.x ? `  ${e.x}` : ''}`);
       res.writeHead(200, { ...CORS, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end(lines.length ? lines.join('\n') : 'No problems reported yet.');
     }).catch(() => send(res, 500, 'API error'));

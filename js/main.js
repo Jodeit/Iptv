@@ -2,7 +2,7 @@ import { preferFlat, device } from './device.js';
 import { FlatStage } from './flat-stage.js';
 import { StreamPlayer, setHlsPreference, setBufferLevel, setAirPlay } from './stream.js';
 import { probe, describeProbe } from './diagnose.js';
-import { logEvent } from './telemetry.js';
+import { logEvent, trace } from './telemetry.js';
 import { Cast } from './cast.js';
 import { parseM3U, fetchPlaylist, xtreamUrl, parseXtream, maskUrl, playlistKey, xtreamAccount, xtreamAlternates, readBody } from './m3u.js';
 import { XtreamLibrary } from './xtream.js';
@@ -847,7 +847,8 @@ let accountTimer = 0;
 video.addEventListener('playing', () => { clearTimeout(accountTimer); accountTimer = setTimeout(() => showAccount(state.source, { quiet: true }), 6000); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) showAccount(state.source, { quiet: true }); });
 
-function setChannels(channels, label, source = null) {
+function setChannels(channels, label, source = null, tid = 0) {
+  const t0 = performance.now();
   libraryRevision++;
   annotate(channels); // once per playlist; the result is saved with the cached copy
   state.source = source;
@@ -861,6 +862,7 @@ function setChannels(channels, label, source = null) {
   rebuildLibrary();
   showAccount(source);
   resumeAfterReload();
+  if (tid) trace.step(tid, 'list built', { channels: channels.length, shown: state.library.length, buildMs: Math.round(performance.now() - t0), vod: !!state.xlib });
   dispatchEvent(new CustomEvent('tuner-playlist-loaded', { detail: { name: label, url: source?.url || '' } })); // the Tuner view's Settings follows it
 }
 
@@ -901,7 +903,10 @@ const ago = (t) => {
 async function loadPlaylistUrl(url, name, opts = {}) {
   const started = performance.now();
   store.set('loadingSince', { url, name, at: Date.now() });
-  try { await loadPlaylistInner(url, name, opts); } finally {
+  const tid = trace.start(name || hostOf(url) || 'playlist', { fresh: opts.fresh !== false, xtream: !!parseXtream(url), showing: state.source?.name || null, channelsNow: state.library.length });
+  try { await loadPlaylistInner(url, name, { ...opts, tid }); trace.end(tid, 'done', { showing: state.source?.name || null, channels: state.library.length, status: state.status }); }
+  catch (err) { trace.end(tid, 'threw', { error: err?.message }); throw err; }
+  finally {
     store.set('loadingSince', null);
     logEvent('perf', 'Playlist load attempt', {
       durationMs: Math.round(performance.now() - started),
@@ -911,7 +916,7 @@ async function loadPlaylistUrl(url, name, opts = {}) {
   }
 }
 
-async function loadPlaylistInner(url, name, { fresh = true } = {}) {
+async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
   const xt = parseXtream(url);
   if (xt) {
     secrets.add(xt.password);
@@ -922,13 +927,15 @@ async function loadPlaylistInner(url, name, { fresh = true } = {}) {
   }
   name = name || hostOf(url) || 'Playlist';
   const key = playlistKey(url);
-  if (xt && await loadXtream(url, name, xt, key, fresh)) return;
+  if (xt && await loadXtream(url, name, xt, key, fresh, tid)) return;
+  if (xt) trace.step(tid, 'xtream API unusable: using get.php');
   state.xlib = null;
   if (!fresh) {
     const cached = await cacheGet(key);
     // The TV has no ↻ button, so a saved copy there only counts while it's fresh.
     const stale = isTV && cached && Date.now() - cached.savedAt > TV_MAX_COPY_AGE;
     if (cached?.channels?.length && !stale) {
+      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000) });
       setChannels(cached.channels, name, { url, name, savedAt: cached.savedAt, tvgUrl: cached.tvgUrl });
       setLast({ url, name });
       rememberPlaylist(name, url, false);
@@ -944,6 +951,7 @@ async function loadPlaylistInner(url, name, { fresh = true } = {}) {
     showLoading(`Downloading playlist · ${size}${rate ? ` · ${mb(rate)}/s` : ''}${channelsSoFar ? ` · ${channelsSoFar.toLocaleString()} channels` : ''}`, total ? received / total : null);
   };
   const viaProxy = { proxify: proxied, onProgress };
+  trace.step(tid, 'download', { plan });
   try {
     let channels;
     if (plan === 'proxy-first') {
@@ -963,8 +971,9 @@ async function loadPlaylistInner(url, name, { fresh = true } = {}) {
       for (const h of new Set(channels.map((c) => hostOf(c.url)))) proxy.blockedHosts.add(h);
       store.set('blockedHosts', [...proxy.blockedHosts].slice(-50));
     }
+    trace.step(tid, 'downloaded', { channels: channels.length, viaProxy: proxy.blockedHosts.has(hostOf(url)) });
     const savedAt = Date.now();
-    setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl });
+    setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid);
     cachePut(key, { url, name, savedAt, channels, tvgUrl: channels.tvgUrl });
     setLast({ url, name });
     rememberPlaylist(name, url, fresh);
@@ -972,6 +981,7 @@ async function loadPlaylistInner(url, name, { fresh = true } = {}) {
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
     hideLoading();
+    trace.step(tid, 'failed', { error: err.message, status: err.status });
     const msg = `Couldn’t load playlist: ${err.message}`;
     setStatus(msg);
     toast(msg, true);
@@ -980,7 +990,7 @@ async function loadPlaylistInner(url, name, { fresh = true } = {}) {
 
 // ---------- Xtream API ----------
 // Returns true when handled (loaded, or failed with a message); false to fall back to get.php.
-async function loadXtream(url, name, xt, key, fresh) {
+async function loadXtream(url, name, xt, key, fresh, tid) {
   const lib = new XtreamLibrary(xt, fetchJsonSmart);
   if (!fresh) {
     const cached = await cacheGet(key);
@@ -991,7 +1001,8 @@ async function loadXtream(url, name, xt, key, fresh) {
         liveLoaded: cached.xtream.liveLoaded === 'all' ? 'all' : new Set(cached.xtream.liveLoaded || []),
       });
       state.xlib = lib;
-      setChannels(cached.channels, name, { url, name, savedAt: cached.savedAt });
+      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000) });
+      setChannels(cached.channels, name, { url, name, savedAt: cached.savedAt }, tid);
       setLast({ url, name });
       rememberPlaylist(name, url, false);
       setStatus(`Saved copy from ${ago(cached.savedAt)} · ↻ to update`);
@@ -1001,9 +1012,12 @@ async function loadXtream(url, name, xt, key, fresh) {
   }
   const statusBefore = loading.active ? '' : state.status;
   showLoading(`Connecting to ${name}…`);
+  trace.step(tid, 'xtream login');
   try {
     await lib.init();
+    trace.step(tid, 'xtream categories', { live: lib.cats.live.length, movie: lib.cats.movie.length, series: lib.cats.series.length });
   } catch (err) {
+    trace.step(tid, 'xtream login failed', { error: err.message, status: err.status });
     if (/refused the login/.test(err.message) || err.status === 401) {
       hideLoading();
       const msg = `Couldn’t load playlist: ${err.status === 401 ? 'The Xtream server refused the login. Check the username and password.' : err.message}`;
@@ -1022,8 +1036,9 @@ async function loadXtream(url, name, xt, key, fresh) {
     const channels = await lib.live(cats, (p) => (p.phase === 'categories'
       ? showLoading(`Loading live channels · ${p.done} of ${p.total} categories`, p.done / p.total)
       : showLoading(`Downloading live channels · ${mb(p.received)}`, null)));
+    trace.step(tid, 'xtream live channels', { channels: channels.length, categories: cats ? cats.length : 'all' });
     const savedAt = Date.now();
-    setChannels(channels, name, { url, name, savedAt });
+    setChannels(channels, name, { url, name, savedAt }, tid);
     saveXtreamCache(key, url, name, savedAt);
     setLast({ url, name });
     rememberPlaylist(name, url, fresh);
@@ -1031,6 +1046,7 @@ async function loadXtream(url, name, xt, key, fresh) {
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
     hideLoading();
+    trace.step(tid, 'xtream live failed', { error: err.message });
     const msg = `Couldn’t load live channels: ${err.message}`;
     setStatus(msg);
     toast(msg, true);
@@ -1422,6 +1438,12 @@ function markPlaying() {
 
 // ---------- Playback ----------
 async function play(ch, { startAt = resumePoint(ch) } = {}) {
+  // Every play, by channel name (never its address), and how it ended: "my attempt at CNN" can be found in /logs.
+  const playStart = performance.now();
+  const playFacts = { kind: kindOf(ch), group: ch.group || '', playlist: state.source?.name || null, inShownList: state.library.includes(ch) || state.channels.includes(ch) };
+  logEvent('play', `▶ ${ch.name}`, playFacts, { dedupe: false });
+  // Right after a playlist switch: which list is this channel from, and is a load still running?
+  if (trace.recent()) trace.note('play', { channel: ch.name, ...playFacts });
   playWarnings.length = 0;
   $('extSheet').classList.add('hidden');
   saveProgress(true); // where the previous film got to
@@ -1472,6 +1494,10 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
   const live = kindOf(ch) === 'live';
   let ok = await player.load(sources, { startAt, live, ...hint });
   if (!ok && hint.engine && state.current === ch) ok = await player.load(sources, { startAt, live, keepReport: true }); // the MKV engine could not take it: the usual way
+  logEvent('play', `${state.current !== ch ? '↷ left' : ok ? '✓ playing' : '✗ failed'} ${ch.name}`, {
+    ms: Math.round(performance.now() - playStart), engine: player.lastEngine || null,
+    tried: player.report.filter((l) => l.includes('✗')).slice(-4),
+  }, { dedupe: false });
   if (ok && state.current === ch) {
     theater.setVideoActive(true);
     updateAspect();

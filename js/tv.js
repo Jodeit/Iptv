@@ -17,7 +17,7 @@ import { kindOf } from './filter.js';
 import { genreOf, GENRES } from './genre.js';
 import * as sports from './sports.js';
 import { VERSION } from './version.js';
-import { logEvent } from './telemetry.js';
+import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex } from './tv-wall.js';
 import { installBackToMenu } from './back-nav.js';
@@ -1042,8 +1042,10 @@ function initTV() {
         // Stay on the menu: show that it is loading, then confirm and land on the new channel list
         if (b.disabled) return;
         b.disabled = true; b.querySelector('small')?.remove(); b.append(el('small', '', 'Loading…'));
+        trace.note('picked in Settings', { name: l.name });
         await O().loadPlaylist(l.url, l.name, { fresh: true });
         const n = liveAll().length;
+        trace.note('Settings shows the result', { name: l.name, live: n, showing: T().source()?.name || null, stillOnPlaylists: isOpen.home() && tab === 'phone' && setSec === 'playlists' });
         if (n) showLoaded(l.name);
         else if (isOpen.home() && tab === 'phone' && setSec === 'playlists') renderBody(false);
       };
@@ -1219,6 +1221,7 @@ function initTV() {
     if (!isOpen.home()) return;
     const sig = libSig();
     if (sig === libSeen) return;
+    if (trace.recent()) trace.note('menu redrawn with the new list', { live: liveAll().length, tab, view });
     libSeen = sig;
     group = ''; genre = '';
     autoView();

@@ -31,7 +31,7 @@ const MAX_CLAIM_FAILURES = 20; // per IP per 10 minutes
 export async function handleProfileApi({ method, path, body, ip }, store, opts = {}) {
   if (path === '/api/health') return json(200, { sync: true, store: opts.profileHandler ? 'durable' : 'kv' });
 
-  // Problems reported by the apps (see js/telemetry.js): the latest few hundred, kept for two weeks, readable at /logs.
+  // Problems reported by the apps (see js/telemetry.js): the latest thousand, kept for two weeks, readable at /logs.
   // The apps strip stream addresses (they carry logins) before sending.
   if (path === '/api/log' && method === 'POST') {
     const list = Array.isArray(body?.entries) ? body.entries.slice(0, 20) : [];
@@ -44,7 +44,7 @@ export async function handleProfileApi({ method, path, body, ip }, store, opts =
     if (!clean.length) return { status: 204 };
     let all = [];
     try { all = JSON.parse((await store.get('log:recent')) || '[]'); } catch { all = []; }
-    all = [...clean, ...all].slice(0, 300);
+    all = [...clean, ...all].slice(0, 1000); // a playlist-switch trace is a dozen lines; keep a good while of them
     await store.put('log:recent', JSON.stringify(all), 14 * 86400);
     return { status: 204 };
   }
