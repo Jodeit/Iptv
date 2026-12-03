@@ -372,7 +372,6 @@ js/mkv/           MKV → fragmented MP4 remuxer (EBML reader, demuxer, MP4 writ
 js/flat-stage.js  Flat player for phones and tablets
 js/filter.js      Content filter (live regions, movie/series languages)
 js/epg.js         Guide data: Xtream short EPG and XMLTV
-js/guide-view.js  Guide grid
 js/gallery.js     Movies & series poster gallery and preview pages
 js/ratings.js     Rotten Tomatoes / IMDb / Metacritic via OMDb, title cleanup, cache
 js/similar.js     “More like this”: TMDB recommendations matched against the provider's catalog

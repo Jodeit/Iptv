@@ -54,16 +54,6 @@ button, a, input, select, label, li, .gcard { touch-action: manipulation; -webki
 
 /* ---------- Panel ---------- */
 /* ---------- Top bar ---------- */
-.topbar {
-  position: fixed; top: calc(var(--sat) + var(--gap)); left: var(--edge-l); right: var(--edge-r); height: var(--top-h); z-index: 32;
-  display: flex; align-items: center; gap: 14px; padding: 0 10px 0 14px;
-  background: var(--panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--line); border-radius: var(--radius);
-}
-.topbar .primary-nav { margin: 0 auto 0 12px; }
-.topbar .primary-nav button { padding: 7px 18px; }
-.topbar .profile-chip { margin: 0; }
-#panelOpen { font-size: 18px; }
 
 /* ---------- Settings drawer ---------- */
 .panel {
@@ -87,7 +77,6 @@ button, a, input, select, label, li, .gcard { touch-action: manipulation; -webki
   padding: 12px 14px 6px;
 }
 .drawer-title { margin: 0; font-size: 16px; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: .02em; }
 .logo {
   display: inline-grid; place-items: center;
   width: 30px; height: 30px; border-radius: 8px;
@@ -250,57 +239,7 @@ video { -webkit-touch-callout: none; }
 .channel-list .ch-prog.on { display: block; }
 .channel-list .ch-prog i { display: block; height: 100%; width: 0; background: var(--accent); }
 
-.guide {
-  position: fixed; inset: var(--content-top) var(--edge-r) var(--content-bottom) var(--edge-l); z-index: 30; display: flex; flex-direction: column;
-  background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
-  --guide-label-w: 260px; /* read by guide-view.js to place the timeline */
-}
-.guide-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.guide-head h2 { margin: 0; font-size: 16px; }
-.guide-head .guide-info { flex: 1; }
-.guide-scroll { flex: 1; overflow: auto; position: relative; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-.guide-grid { position: relative; min-height: 100%; }
-.guide-ruler { position: sticky; top: 0; z-index: 3; height: 30px; background: var(--panel-solid); border-bottom: 1px solid var(--line); }
-.guide-corner { position: sticky; left: 0; width: var(--guide-label-w); height: 30px; background: var(--panel-solid); z-index: 4; }
-.guide-mark { position: absolute; top: 0; height: 30px; padding: 7px 6px; font-size: 12px; color: var(--muted); border-left: 1px solid var(--line); }
-.guide-row { display: flex; height: 56px; border-bottom: 1px solid var(--line); }
-.guide-label {
-  position: sticky; left: 0; z-index: 2; flex: none; width: var(--guide-label-w); display: flex; align-items: center; gap: 8px;
-  padding: 0 10px; background: var(--panel-solid); border: 0; border-right: 1px solid var(--line); cursor: pointer; text-align: left;
-}
-.guide-label:hover { background: #171a24; }
-.guide-label img { width: 34px; height: 24px; object-fit: contain; flex: none; }
-.guide-label span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-align: left; line-height: 1.25; font-size: 13px; overflow-wrap: anywhere; }
-.guide-track { position: relative; flex: 1; }
-.guide-cell {
-  position: absolute; top: 4px; bottom: 4px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
-  padding: 0 8px; background: rgba(255,255,255,.05); border: 1px solid var(--line); border-radius: 6px;
-  cursor: pointer; text-align: left; overflow: hidden; min-width: 0;
-}
-.guide-cell:hover { background: var(--hover); border-color: var(--accent); }
-.guide-cell.live { background: var(--active); }
-.guide-cell b { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.guide-cell small { font-size: 11px; color: var(--muted); white-space: nowrap; }
-.guide-msg { position: absolute; left: 12px; top: 18px; font-size: 12px; color: var(--muted); }
-.guide-nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent-2); z-index: 1; pointer-events: none; }
-.guide-empty { padding: 20px; }
-.guide-detail { display: flex; gap: 14px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--line); }
-.guide-detail-text { flex: 1; min-width: 0; }
-.guide-detail-text p { margin: 4px 0 0; font-size: 13px; color: var(--muted); max-height: 3.2em; overflow: auto; }
-@media (max-width: 720px) {
-  .guide { --guide-label-w: 110px; }
-  .guide-row { height: 52px; }
-  .guide-label img { display: none; }
-  .guide-detail { flex-wrap: wrap; gap: 8px; }
-}
-
 /* ---------- Profiles ---------- */
-.profile-chip {
-  display: inline-flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 6px;
-  background: rgba(255,255,255,.05); border: 1px solid var(--line); border-radius: 999px;
-  padding: 3px 10px 3px 3px; cursor: pointer; max-width: 150px; font-size: 12px;
-}
-.profile-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar {
   display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%;
   background: linear-gradient(135deg, var(--accent-2), var(--accent)); color: #000; font-weight: 700; font-size: 11px;
@@ -379,14 +318,8 @@ html.tv .toast.error { border-color: rgba(145,50,30,.55); }
 /* ---------- Phone layout ---------- */
 @media (max-width: 720px) {
   :root { --gap: 8px; --top-h: 48px; --bar-h: 100px; /* until main.js measures it */ }
-  .topbar { gap: 6px; padding: 0 6px; }
-  .topbar .brand > span:last-child, .topbar .profile-chip, .primary-nav [data-kind=""] { display: none; }
-  .topbar .primary-nav { margin-left: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  .topbar .primary-nav::-webkit-scrollbar { display: none; }
-  .topbar .primary-nav button { padding: 6px 10px; flex: 0 0 auto; }
   .panel { right: var(--edge-r); width: auto; }
   /* The drawer covers the player here, so no touch should reach the video behind it */
-  body:not(.mini-on):has(.panel:not(.collapsed)) #flatStage { pointer-events: none; }
   .panel.collapsed { transform: translateY(16px); }
   .bar { flex-wrap: wrap; padding: 8px; gap: 4px 8px; }
   .bar-controls { width: 100%; justify-content: space-between; }
@@ -400,17 +333,13 @@ html.tv .toast.error { border-color: rgba(145,50,30,.55); }
 /* Phone on its side: the screen is short, so the bars slim down and keep to one row. */
 @media (max-height: 500px) and (orientation: landscape) {
   :root { --gap: 6px; --top-h: 40px; --bar-h: 48px; }
-  .topbar { gap: 8px; padding: 0 6px 0 8px; }
-  .topbar .brand > span:last-child { display: none; }
-  .topbar .primary-nav button { padding: 4px 14px; font-size: 14px; }
   .logo { width: 26px; height: 26px; }
   .bar { min-height: 48px; flex-wrap: nowrap; padding: 0 8px; }
   .bar-controls { width: auto; }
   .np-logo { display: none; }
   .np-status { display: none; }
   .bar .icon-btn { width: 40px; height: 40px; }
-  .guide-row { height: 46px; }
-  .gallery-head, .guide-head { padding: 6px 10px; }
+  .gallery-head { padding: 6px 10px; }
   .ep-menu { max-height: calc(100vh - var(--content-top) - var(--content-bottom)); }
 }
 
@@ -435,13 +364,10 @@ body.ios #volume { display: none; }
   .btn:active, .chip:active, .icon-btn:active, .seg button:active { filter: brightness(1.25); }
 }
 @media (hover: none) {
-  .channel-list li:hover, .profile-list li:hover, .ep-list li:hover, .pv-ep:hover, .icon-btn:hover, .guide-label:hover { background: none; }
+  .channel-list li:hover, .profile-list li:hover, .ep-list li:hover, .pv-ep:hover, .icon-btn:hover { background: none; }
   .channel-list li.playing:hover { background: var(--active); }
   .gcard:hover .gposter { transform: none; border-color: var(--line); }
   .gcard:active .gposter { transform: scale(.97); border-color: var(--accent); }
-  .guide-cell:hover { background: rgba(255,255,255,.05); border-color: var(--line); }
-  .guide-cell.live:hover { background: var(--active); }
-  .mini-bar { opacity: 1; }
 }
 
 /* ---------- Gallery (movies & series) ---------- */
@@ -547,50 +473,15 @@ body.ios #volume { display: none; }
 .gallery-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .gallery-filters label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .gallery-filters select { width: auto; }
-
-.guide-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-.guide-filters select { flex: 0 1 200px; min-width: 0; }
-.guide-filters input { flex: 1 1 160px; min-width: 0; }
-.guide-sentinel { height: 1px; }
 .account-info { display: flex; align-items: center; gap: 6px; }
 .account-info #accountText { flex: 1; min-width: 0; }
 .account-info .icon-btn.spin { animation: acct-spin 1s linear infinite; }
 @keyframes acct-spin { to { transform: rotate(360deg); } }
 
 /* ---------- Primary nav: Live / Movies / Shows up front; the rest recedes ---------- */
-.primary-nav { margin: 6px 12px 2px; border: 0; gap: 6px; overflow: visible; }
-.primary-nav button {
-  padding: 12px 4px; font-size: 16px; font-weight: 700; color: var(--text);
-  background: rgba(255,255,255,.06); border: 1px solid var(--line); border-radius: 10px;
-}
-.primary-nav button + button { border-left: 1px solid var(--line); }
-.primary-nav button:hover { background: var(--hover); }
-.primary-nav button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.profile-chip { opacity: .65; font-size: 11px; max-width: 110px; }
-.profile-chip:hover { opacity: 1; }
 
 /* ---------- Pop-out player over the guide ---------- */
-:root { --mini-w: 360px; --mini-r: 24px; --mini-b: 100px; }
-body.mini-on #flatStage {
-  inset: auto var(--mini-r) var(--mini-b) auto; width: var(--mini-w); height: calc(var(--mini-w) * 9 / 16);
-  z-index: 40; border: 1px solid var(--accent); box-shadow: 0 10px 40px rgba(0,0,0,.6);
-}
-body.mini-on #video {
-  display: block !important; position: fixed; right: var(--mini-r); bottom: var(--mini-b); z-index: 40;
-  width: var(--mini-w); height: calc(var(--mini-w) * 9 / 16); object-fit: contain; background: #000;
-  border-radius: var(--radius); border: 1px solid var(--accent); box-shadow: 0 10px 40px rgba(0,0,0,.6);
-}
-.mini-bar {
-  position: fixed; z-index: 41; right: var(--mini-r); width: var(--mini-w);
-  bottom: calc(var(--mini-b) + var(--mini-w) * 9 / 16 - 34px);
-  display: flex; align-items: center; gap: 2px; padding: 0 4px 0 10px; height: 34px; cursor: move; touch-action: none;
-  background: linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); border-radius: var(--radius) var(--radius) 0 0;
-  opacity: .6; transition: opacity .15s;
-}
-.mini-bar:hover, .mini-bar:focus-within { opacity: 1; }
 .mini-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mini-bar .icon-btn { width: 28px; height: 28px; font-size: 14px; }
-@media (max-width: 720px) { :root { --mini-w: 220px; --mini-b: 150px; --mini-r: 12px; } }
 
 /* ---------- Episode picker ---------- */
 .ep-menu {
@@ -613,17 +504,8 @@ body.mini-on #video {
 .gcontinue h3 { margin: 0 0 10px; font-size: 15px; }
 .gfor-you { margin-bottom: 18px; }
 .gfor-you h3 { margin: 0 0 10px; font-size: 15px; }
-.mini-grip {
-  position: fixed; z-index: 42; width: 18px; height: 18px; cursor: nesw-resize; touch-action: none;
-  right: calc(var(--mini-r) + var(--mini-w) - 18px); bottom: var(--mini-b);
-  background: linear-gradient(45deg, var(--accent) 0 2px, transparent 2px 5px, var(--accent) 5px 7px, transparent 7px);
-  border-bottom-left-radius: var(--radius); opacity: .7;
-}
-.mini-grip:hover { opacity: 1; }
 .stage-pip { position: absolute; top: 10px; right: 10px; z-index: 2; background: rgba(0,0,0,.55); border-radius: 8px; opacity: .7; }
 .stage-pip:hover { opacity: 1; }
-body.mini-on .stage-pip { display: none; }
-.guide-open { position: fixed; top: calc(var(--content-top) + 10px); right: calc(var(--edge-r) + 50px); z-index: 31; background: rgba(0,0,0,.6); backdrop-filter: blur(8px); }
 /* Cast icon: outline when idle, filled while casting, pulsing while connecting */
 .cast-icon { display: inline-flex; align-items: center; justify-content: center; }
 .cast-icon.hidden { display: none; }
@@ -644,11 +526,7 @@ body.mini-on .stage-pip { display: none; }
 /* ---------- TV (the Android TV app adds html.tv; see js/tv.js) ----------
    Sized for a 960x540 CSS viewport (a 1080p TV at 2x) viewed from a sofa. */
 html.tv { cursor: none; font-size: 20px; }
-html.tv #topbar, html.tv #panel, html.tv #guideView, html.tv #guideOpen, html.tv #bar,
-html.tv #miniBar, html.tv #miniGrip, html.tv .stage-pip, html.tv #epMenu, html.tv #extSheet { display: none !important; }
-/* The video is always the whole screen; nothing pops it out into a corner. */
-html.tv body.mini-on #flatStage { inset: 0 !important; width: 100% !important; height: 100% !important; border: 0 !important; box-shadow: none !important; z-index: auto !important; }
-html.tv body.mini-on #video { position: static !important; width: 100% !important; height: 100% !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; z-index: auto !important; }
+html.tv #panel, html.tv #bar, html.tv .stage-pip, html.tv #epMenu, html.tv #extSheet { display: none !important; }
 html.tv.home-open .flat-overlay, html.tv.detail-open .flat-overlay { display: none; }
 html.tv *:focus { outline: 3px solid var(--accent); outline-offset: 2px; }
 html.tv .tvh-tab:focus, html.tv .tvh-chip:focus, html.tv .tvh-row:focus { outline: none; }
@@ -729,9 +607,7 @@ html.tv .toast { font-size: 22px; padding: 12px 22px; z-index: 120; }
 .tvs-actions .btn { font-size: 22px; padding: 14px 28px; }
 .tv-osd.update .osd-hint { color: var(--accent); }
 
-
 /* ---------- Typeface: one sans throughout ---------- */
-.brand { font-size: 17px; font-weight: 700; }
 .drawer-title { font-size: 20px; font-weight: 700; }
 .tvs-card h1 { font-weight: 700; }
 .tvh-pname { font-size: 22px; font-weight: 700; }
@@ -806,7 +682,6 @@ html.tv-picture #video, html.tv-picture #flatStage { background: #000; }
 html.tv #flatStage { inset: 0; width: 100%; height: 100%; border-radius: 0; border: 0; box-shadow: none; }
 html.tv #flatStage video { width: 100%; height: 100%; object-fit: contain; }
 html.tv, html.tv body { background: var(--tv-wall, #ebdfb8); }
-
 
 /* =====================================================================================================
    TV: glass on plaster

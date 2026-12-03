@@ -12,7 +12,6 @@ import { annotate, localFilter, dedupe, DEFAULT_MARKET } from './normalize.js';
 import { VERSION } from './version.js';
 import { Profiles, emptyDoc, canSync, capMeta, mergeProgress, metaRecordFresh, metaPopularityFresh } from './profiles.js';
 import { Guide } from './epg.js';
-import { GuideView } from './guide-view.js';
 import { Ratings, parseTitle } from './ratings.js';
 import { GalleryView } from './gallery.js';
 import { Similar, indexCatalog, matchCatalog, combineRecommendations } from './similar.js';
@@ -67,7 +66,6 @@ const PRESETS = [
 
 // ---------- State ----------
 const isTV = /TunerTV/.test(navigator.userAgent); // the Android TV app (see js/tv.js)
-const tunerUI = isTV || !!window.__tunerWeb; // either way js/tv.js draws the interface
 const TV_MAX_COPY_AGE = 6 * 3600 * 1000; // the TV has no ↻ button, so it doesn't trust an older saved copy
 const state = {
   channels: [],
@@ -119,30 +117,8 @@ const guide = new Guide({
   onUpdate: (ids) => {
     for (const id of ids || visibleRows) if (visibleRows.has(id)) updateRowEpg(id);
     if (!ids || ids.includes(state.current?.id)) updateNowPlayingEpg();
-    guideView.refresh(ids);
   },
 });
-
-const guideView = new GuideView({
-  root: $('guideView'),
-  guide,
-  channels: () => state.filtered.filter((c) => kindOf(c) === 'live'),
-  // Playing from the guide keeps it open; the video pops out into a floating window.
-  onPlay: (ch) => { miniHidden = false; play(ch); syncMini(); },
-  onToggle: () => syncMini(),
-});
-
-let miniHidden = false;
-// The player shrinks to a thumbnail whenever the guide or the movie/series gallery covers the screen.
-function syncMini() {
-  const on = (guideView.isOpen() || gallery.isOpen()) && !miniHidden;
-  document.body.classList.toggle('mini-on', on);
-  $('miniBar').classList.toggle('hidden', !on);
-  $('miniGrip').classList.toggle('hidden', !on);
-  // Full-size player: a way back to the guide.
-  $('guideOpen').classList.toggle('hidden', guideView.isOpen() || gallery.isOpen() || !guide.available());
-  $('miniTitle').textContent = state.current?.name || 'Nothing playing';
-}
 
 function updateNowPlayingEpg() {
   const ch = state.current;
@@ -185,7 +161,6 @@ function syncMediaSession(ch, now) {
 setInterval(() => {
   for (const id of visibleRows) updateRowEpg(id);
   updateNowPlayingEpg();
-  guideView.tick();
 }, 60000);
 
 // ---------- Profiles ----------
@@ -472,7 +447,6 @@ async function allOfKind(kind, onProgress) {
 }
 
 const gallery = new GalleryView($('gallery'), {
-  onToggle: () => syncMini(),
   categories: (kind) => (state.xlib ? vodCategories(kind) : galleryGroups(kind)),
   loadCategory: async (kind, catId) => {
     const started = performance.now();
@@ -879,8 +853,6 @@ function setChannels(channels, label, source = null) {
   state.source = source;
   guide.setSource({ xtream: source?.url ? parseXtream(source.url) : null, tvgUrl: source?.tvgUrl || channels.tvgUrl || null });
   guide.setChannels(channels);
-  $('guideBtn').classList.toggle('hidden', !guide.available());
-  syncMini();
   // With a guide, Live is the guide; the channel list stays in the drawer only for playlists without one.
   $('channelsTab').classList.toggle('hidden', guide.available());
   $('refreshList').classList.toggle('hidden', !source?.url);
@@ -888,13 +860,6 @@ function setChannels(channels, label, source = null) {
   state.group = '';
   rebuildLibrary();
   showAccount(source);
-  if (!tunerUI) toast(`${label}: ${state.library.length.toLocaleString()} channels${state.library.length < channels.length ? ' after filter' : ''}`); // the TV has its own status line
-  // Jump to the list after loading from Sources, but not when a profile switch or sync
-  // reloads the playlist while you're on another tab.
-  if (!tunerUI && document.querySelector('.tab.active')?.dataset.tab === 'sources') {
-    if (guide.available()) togglePanel(false); else setTab('channels');
-  }
-  if (!tunerUI && guide.available() && document.querySelector('.tab.active')?.dataset.tab === 'channels') setTab('sources');
   resumeAfterReload();
   dispatchEvent(new CustomEvent('tuner-playlist-loaded', { detail: { name: label, url: source?.url || '' } })); // the Tuner view's Settings follows it
 }
@@ -1280,17 +1245,10 @@ function rebuildLibrary() {
 
   const xl = state.xlib;
   const hasVod = xl ? !!(xl.cats.movie.length || xl.cats.series.length) : lib.some((c) => kindOf(c) !== 'live');
-  for (const k of ['', 'movie', 'series']) $('kindSeg').querySelector(`[data-kind="${k}"]`).classList.toggle('hidden', !hasVod);
-  // With the Xtream API, movies and series are browsed separately, so there's no "All".
-  if (xl) $('kindSeg').querySelector('[data-kind=""]').classList.add('hidden');
   if (!hasVod) state.kind = '';
   if (xl && !state.kind) state.kind = 'live';
-  for (const b of $('kindSeg').children) b.classList.toggle('active', b.dataset.kind === state.kind);
   rebuildGroups();
-  // First playlist of the visit: start on the guide (live TV) instead of an empty stage.
-  if (!tunerUI && !guideShown && lib.length && !galleryKind() && guide.available() && !gallery.isOpen()) { guideShown = true; guideView.open(); }
 }
-let guideShown = false;
 
 function rebuildGroups() {
   state.seriesOpen = null;
@@ -1594,7 +1552,6 @@ function paintCastIcon(b, s) {
   b.title = t; b.setAttribute('aria-label', t);
 }
 function syncCast(s) {
-  paintCastIcon($('castTop'), s);
   for (const f of castListeners) f(s);
   if (s === 'connected' && castWas !== 'connected' && state.current) castCurrent(state.current, kindOf(state.current) === 'live' ? 0 : Math.floor(video.currentTime));
   // Back from the TV: carry on here from where it got to.
@@ -1639,10 +1596,11 @@ async function castCurrent(ch, startAt = 0) {
     toast(`The Chromecast couldn’t play this: ${err.message || err}`, true);
   }
 }
+// The cast icon's picture; js/tv.js puts it in the Tuner view's tab bar.
+const CAST_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z"/><path class="cast-on" fill="currentColor" d="M5 7v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7H5z"/></svg>';
 function toggleCast() {
   if (castCtl.connected) { castCtl.lastPosition = castCtl.position(); castCtl.stop(); } else castCtl.pick().catch(() => {});
 }
-$('castTop').onclick = toggleCast;
 
 function playDirect(url) {
   if (!url) return;
@@ -1824,10 +1782,9 @@ function togglePanel(show = $('panel').classList.contains('collapsed')) {
   $('panel').classList.toggle('collapsed', !show);
 }
 $('panelToggle').onclick = () => togglePanel(false);
-$('panelOpen').onclick = () => togglePanel();
 // It's a drawer: clicking anywhere outside it closes it.
 addEventListener('pointerdown', (e) => {
-  if (!$('panel').classList.contains('collapsed') && !e.target.closest('#panel, #panelOpen, #profileChip, .toast')) togglePanel(false);
+  if (!$('panel').classList.contains('collapsed') && !e.target.closest('#panel, .toast')) togglePanel(false);
 });
 // The video can start after a channel switch already moved on, or while it's a thumbnail:
 // whenever it's actually playing, nothing should cover it.
@@ -1864,15 +1821,6 @@ $('xtLoad').onclick = () => {
   if (!/^https?:\/\//i.test(server)) server = `http://${server}`;
   loadPlaylistUrl(xtreamUrl(server, user, pass));
 };
-for (const b of $('kindSeg').children) {
-  b.onclick = () => {
-    state.kind = b.dataset.kind;
-    for (const x of $('kindSeg').children) x.classList.toggle('active', x === b);
-    rebuildGroups();
-    if (galleryKind()) { guideView.close(); gallery.open(state.kind, state.group || undefined); } // movies and series open as posters
-    else { gallery.close(); if (guide.available()) guideView.open(); else { togglePanel(true); setTab('channels'); } }
-  };
-}
 // Picture-in-picture: the browser's own floating window, which stays on top of other apps.
 // It's off in the video's overflow menu (disablePictureInPicture) and offered by a corner button.
 async function popOut() {
@@ -1892,47 +1840,6 @@ for (const b of document.querySelectorAll('.pip-btn')) {
   b.classList.toggle('hidden', !document.pictureInPictureEnabled);
   b.onclick = (e) => { e.stopPropagation(); popOut(); };
 }
-$('guideOpen').onclick = () => { gallery.close(); guideView.open(); };
-// The browser's Back button while the picture fills the page: back to the guide or the posters, not the site before.
-if (!tunerUI) {
-  installBackToMenu({
-    watching: () => !!state.current && !guideView.isOpen() && !gallery.isOpen(),
-    toMenu: () => {
-      const k = kindOf(state.current);
-      if (k === 'movie' || k === 'series') { guideView.close(); gallery.open(k); }
-      else if (guide.available()) { gallery.close(); guideView.open(); }
-      else { togglePanel(true); setTab('channels'); }
-      syncMini();
-    },
-  });
-}
-$('miniClose').onclick = () => { miniHidden = true; syncMini(); };
-$('miniFull').onclick = () => { miniHidden = false; guideView.close(); gallery.close(); };
-// Resize the pop-out from its bottom-left corner (it's anchored bottom-right).
-$('miniGrip').onpointerdown = (e) => {
-  e.preventDefault();
-  const root = document.documentElement.style, sx = e.clientX;
-  const w0 = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mini-w')) || 360;
-  const move = (m) => {
-    const grow = sx - m.clientX;
-    root.setProperty('--mini-w', `${Math.round(Math.max(200, Math.min(innerWidth - 40, w0 + grow)))}px`);
-  };
-  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
-  addEventListener('pointermove', move); addEventListener('pointerup', up);
-};
-// Drag the pop-out by its title bar.
-$('miniBar').onpointerdown = (e) => {
-  if (e.target.closest('button')) return;
-  const root = document.documentElement.style, sx = e.clientX, sy = e.clientY;
-  const r0 = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mini-r')) || 24;
-  const b0 = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mini-b')) || 100;
-  const move = (m) => {
-    root.setProperty('--mini-r', `${Math.max(0, Math.min(innerWidth - 120, r0 - (m.clientX - sx)))}px`);
-    root.setProperty('--mini-b', `${Math.max(0, Math.min(innerHeight - 120, b0 - (m.clientY - sy)))}px`);
-  };
-  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
-  addEventListener('pointermove', move); addEventListener('pointerup', up);
-};
 $('browseBtn').onclick = () => gallery.open(state.kind, state.group || undefined);
 
 // OMDb key for ratings: checked with one lookup before it's saved to the profile.
@@ -2001,8 +1908,7 @@ function renderProfiles() {
   const active = profiles.active();
   const st = profiles.status;
   $('pfName').textContent = active?.name || 'This device only';
-  $('chipName').textContent = active ? active.name : 'This device';
-  for (const el of [$('pfAvatar'), $('chipAvatar')]) {
+  for (const el of [$('pfAvatar')]) {
     el.textContent = active ? initial(active.name) : '·';
     el.classList.toggle('local', !active);
   }
@@ -2048,7 +1954,6 @@ const busy = async (btn, fn) => {
   try { await fn(); } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
 };
 
-$('profileChip').onclick = () => { togglePanel(true); setTab('profile'); };
 $('pfCreate').onclick = () => busy($('pfCreate'), async () => {
   const name = $('pfNewName').value.trim();
   if (!name) return toast('Give the profile a name', true);
@@ -2184,7 +2089,6 @@ if (scannedTv) renderTvs(); // show the prompt straight away, before the nearby-
 document.querySelector('.tab[data-tab="profile"]').addEventListener('click', refreshTvs);
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshTvs(); });
 
-$('guideBtn').onclick = () => guideView.open();
 
 for (const b of $('displaySeg').children) {
   b.classList.toggle('active', b.dataset.display === (settings.display || 'auto'));
@@ -2315,7 +2219,6 @@ addEventListener('keydown', (e) => {
   else if (k === 'PageUp' || k === 'ArrowUp') { e.preventDefault(); step(-1); }
   else if (k === 'm' || k === 'M') $('mute').click();
   else if ((k === 'e' || k === 'E') && !$('episodesBtn').classList.contains('hidden')) $('episodesBtn').click();
-  else if ((k === 'g' || k === 'G') && guide.available()) (guideView.isOpen() ? guideView.close() : guideView.open());
   else if (k === 'h' || k === 'H') togglePanel();
   else if (k === '3') cycleMode();
   else if (k === 'd' || k === 'D') { $('showDepth').click(); }
@@ -2419,7 +2322,7 @@ window.o3xr = {
     hasKind: (k) => state.xlib ? !!state.xlib.cats[k]?.length : state.library.some((c) => kindOf(c) === k),
     searchRevision: () => libraryRevision,
     searchAll: (kind, onProgress) => allOfKind(kind, onProgress),
-    openGallery(kind) { state.kind = kind; rebuildGroups(); guideView.close(); gallery.open(kind); },
+    openGallery(kind) { state.kind = kind; rebuildGroups(); gallery.open(kind); },
     galleryOpen: () => gallery.isOpen(),
     source: () => state.source,
     forgetPlaylist: (url) => forgetPlaylist(url),
@@ -2429,6 +2332,7 @@ window.o3xr = {
       toggle: toggleCast,
       seekBy: (s) => castCtl.seekBy(s),
       paint: paintCastIcon,
+      icon: CAST_ICON,
       onChange: (f) => castListeners.add(f),
     },
     // The TV's Movies and Shows grids
@@ -2545,7 +2449,7 @@ window.o3xr = {
     forgetCopies: () => Promise.all(profiles.doc.playlists.map((p) => cacheDelete(playlistKey(p.url)))),
   },
 };
-if (tunerUI && !(flat && device.ios)) video.controls = false; // elsewhere the TV interface draws a small overlay
+if (!(flat && device.ios)) video.controls = false; // elsewhere the TV interface draws a small overlay
 dispatchEvent(new Event('o3xr-ready'));
 
 // Classic page → Tuner view

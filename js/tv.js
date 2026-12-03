@@ -439,7 +439,7 @@ function initTV() {
     // Chromecast: an icon whenever one is on the network (Chrome on Android and computers; Safari has no Cast)
     const cast = T().cast;
     if (cast) {
-      const c = el('button', 'tvh-tab tvh-icon-tab cast-icon', $('castTop').innerHTML);
+      const c = el('button', 'tvh-tab tvh-icon-tab cast-icon', cast.icon);
       c.dataset.tab = 'cast';
       c.onclick = () => cast.toggle();
       cast.paint(c, cast.state());
