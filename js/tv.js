@@ -1072,7 +1072,17 @@ function initTV() {
     }
     if (!n) lists.innerHTML = `<p class="tvh-note dim">No playlists yet.</p>`;
     mk(n ? 'Add a playlist' : 'Add your first playlist', () => openSettingsSection('add'), n ? 'btn ghost' : 'btn');
-    if (src?.url) mk('Reload channels', () => { O().loadPlaylist(src.url, src.name, { fresh: true }); closeHome(); });
+    // Reload stays on the menu like picking a playlist does: it says it is loading, then lands on the fresh channel list.
+    if (src?.url) {
+      const r = mk('Reload channels', async () => {
+        if (r.disabled) return;
+        r.disabled = true; r.textContent = 'Reloading…';
+        trace.note('reload picked in Settings', { name: src.name });
+        await O().loadPlaylist(src.url, src.name, { fresh: true });
+        if (liveAll().length) showLoaded(src.name);
+        else if (isOpen.home() && tab === 'phone' && setSec === 'playlists') renderBody(false);
+      });
+    }
     if (n) mk('Check stream limits', () => { for (const [i, l] of p.doc.playlists.entries()) paintAccount(lists.children[i]?.querySelector('.pl-row'), l.url, true); });
     if (a) mk('Sync now', () => { P().sync(); paintSync(); });
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
