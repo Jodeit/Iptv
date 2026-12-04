@@ -261,8 +261,13 @@ final class AppModel: ObservableObject {
     func scoreboard() -> [ScoreRow] {
         _ = sports.revision
         var best: [String: (Game, Channel, Int)] = [:]
+        let now = Date()
         for ch in channels {
             for g in sports.games(for: ch) {
+                // What the guide has on this channel at game time; a finished game is checked at its start
+                let at = g.when == .live ? now : g.start.addingTimeInterval(60)
+                let p = programmes(ch).first { $0.start <= at && $0.stop > at }
+                if !sports.confirms(ch, g, programme: p) { continue }
                 let rank = ch.title.hasSuffix(" 1") ? 2 : 1
                 if let had = best[g.key], had.2 >= rank { continue }
                 best[g.key] = (g, ch, rank)

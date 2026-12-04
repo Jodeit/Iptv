@@ -182,14 +182,39 @@ final class Sports: ObservableObject {
 
     func games(for ch: Channel) -> [Game] { games()[Self.key(of: ch)] ?? [] }
 
-    // "College Football" → the game this channel is showing, if there's a confident match
+    // How many of the game's teams the programme names ("Notre Dame at Vanderbilt" → 2)
+    static func mentions(_ g: Game, _ p: Programme) -> Int {
+        let text = " \(p.title) \(p.description) ".lowercased()
+        return [g.away?.name, g.home?.name].compactMap { $0?.lowercased() }.filter { $0.count >= 3 && text.contains($0) }.count
+    }
+
+    // "College Football" → the game this channel is showing, if there's a confident match. A network can carry several
+    // games at once (regional NFL on CBS and FOX, college games on ABC and ESPN+), so the teams the guide names decide;
+    // with several candidates and none named, there's no confident match.
     func match(_ ch: Channel, _ p: Programme) -> Game? {
         let league = Self.leagueOf(p)
         guard !league.isEmpty, let b = boards[league], b.ok else { return nil }
         let me = Self.key(of: ch)
-        let here = b.games.filter { $0.nets.contains(me) && $0.state != "post" && $0.start < p.stop.addingTimeInterval(1800) }
-        if let live = here.first(where: { $0.state == "in" }) { return live }
-        return here.min { abs($0.start.timeIntervalSince(p.start)) < abs($1.start.timeIntervalSince(p.start)) }
+        let here = b.games.filter { $0.nets.contains(me) && $0.state != "post" && $0.start < p.stop.addingTimeInterval(1800)
+            && $0.start > p.start.addingTimeInterval(-4 * 3600) }
+        if let named = here.max(by: { Self.mentions($0, p) < Self.mentions($1, p) }), Self.mentions(named, p) > 0 { return named }
+        let live = here.filter { $0.state == "in" }
+        if live.count == 1 { return live[0] }
+        if live.count > 1 { return nil }
+        let soon = here.sorted { abs($0.start.timeIntervalSince(p.start)) < abs($1.start.timeIntervalSince(p.start)) }
+        guard let best = soon.first else { return nil }
+        if soon.count > 1, abs(soon[1].start.timeIntervalSince(best.start)) < 1800 { return nil } // two at the same time
+        return best
+    }
+
+    // Whether this channel's guide agrees it's showing the game: the guide names the teams, or shows that league's
+    // match, or has nothing at that time. A channel showing a different game or a non-sport programme doesn't count.
+    func confirms(_ ch: Channel, _ g: Game, programme p: Programme?) -> Bool {
+        guard let p else { return true }
+        if Self.mentions(g, p) > 0 { return true }
+        if g.state != "post", let m = match(ch, p) { return m.key == g.key }
+        // No single match (finished, or several at once and none named): fine if it's that sport, not if it's the news
+        return Self.sportOf(Self.leagueOf(p)) == g.sport
     }
 }
 

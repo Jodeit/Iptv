@@ -187,20 +187,41 @@ export function gamesFor(ch) {
 }
 export const onChange = (f) => { listeners.add(f); };
 
-// The game(s) this channel is showing for this programme: live ones first, else the one starting nearest the
-// programme's start. Returns null when there is no confident match.
+// Whether the channel's guide agrees it's showing this game (a gamesFor entry) at game time: it names the teams, or it
+// is that sport and doesn't point at another game, or there's no guide then. A different game or the news doesn't count.
+export function confirms(ch, g, p) {
+  if (!p) return true;
+  if (mentions(g, p) > 0) return true;
+  if (g.when !== 'final') {
+    const m = match(ch, p);
+    if (m) return m.keys.includes(g.key);
+  }
+  return sportOf(leagueOf(p)) === g.sport;
+}
+
+// How many of a game's teams the programme names ("Notre Dame at Vanderbilt" → 2)
+export function mentions(e, p) {
+  const text = ` ${p?.title || ''} ${p?.desc || ''} `.toLowerCase();
+  return [e?.away?.name, e?.home?.name].filter((n) => n && n.length >= 3 && text.includes(n.toLowerCase())).length;
+}
+
+// The game(s) this channel is showing for this programme. A network can carry several games at once (regional NFL on
+// CBS and FOX, college games on ABC), so a game whose teams the guide names wins; otherwise the live ones, else the
+// one starting nearest the programme's start. Returns null when there is no confident match.
 export function match(ch, p) {
   const league = leagueOf(p);
   const b = league && boards.get(league);
   if (!b?.ok) return null;
   const me = chKey(ch);
   if (!me) return null;
-  const here = b.events.filter((e) => e.nets.has(me) && e.state !== 'post' && e.start < p.stop + 30 * 60_000);
+  const here = b.events.filter((e) => e.nets.has(me) && e.state !== 'post' && e.start < p.stop + 30 * 60_000 && e.start > p.start - 4 * 3600_000);
   if (!here.length) return null;
+  const named = here.map((e) => [e, mentions(e, p)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([e]) => e);
   const live = here.filter((e) => e.state === 'in');
-  const pick = live.length ? live : [here.reduce((a, e) => (Math.abs(e.start - p.start) < Math.abs(a.start - p.start) ? e : a))];
+  const pick = named.length ? [named[0]] : live.length ? live : [here.reduce((a, e) => (Math.abs(e.start - p.start) < Math.abs(a.start - p.start) ? e : a))];
   const first = pick[0];
   return {
+    keys: pick.map((e) => `${e.title}|${e.start}`),
     title: pick.slice(0, 2).map((e) => e.title).join(' · ') + (pick.length > 2 ? ` +${pick.length - 2}` : ''),
     status: pick.length === 1 ? [first.detail, first.score].filter(Boolean).join(' · ') : `${pick.length} games`,
   };

@@ -203,6 +203,8 @@ function initTV() {
     for (const ch of liveAll()) {
       for (const g of sports.gamesFor(ch)) {
         if (g.when === 'tomorrow' && !showTomorrow) continue;
+        // Only where the channel's own guide agrees (a network carrying several games shows each on the right feed)
+        if (g.when !== 'tomorrow' && !sports.confirms(ch, g, T().guide.peek(ch, g.when === 'live' ? t : g.start + 60_000)?.now)) continue;
         // The same game can be on two of your channels ("ESPN" and "ESPN 1"): keep one, preferring the numbered feed
         const rank = /\b1$/.test(ch.clean || cleanName(ch.name)) ? 2 : 1;
         const had = best.get(g.key);
