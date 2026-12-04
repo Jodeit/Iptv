@@ -1892,3 +1892,7 @@ html.theme-dark .tvd-ep:focus { border-color: #fff; background: rgba(255,255,255
 html.theme-dark .tvc-eps .tvd-ep.now { background: rgba(241,194,107,.14); border-color: rgba(241,194,107,.5); }
 /* Home tiles on a small TV: titles of the narrow tiles fit */
 @media (max-width: 1100px) and (min-width: 701px) and (min-aspect-ratio: 16/10) { .dash-tile.small .dt-head svg { display: none; } }
+/* TV text fields: resting (OK to type) vs typing */
+html.tv:not(.tv-web) input[data-tv-ro]:focus { outline: 3px solid #fff; outline-offset: 2px; }
+html.tv:not(.tv-web) input[data-tv-ro]:read-only:focus { caret-color: transparent; }
+html.tv:not(.tv-web) input[data-tv-ro]:not(:read-only):focus { outline-color: var(--gold, #f1c26b); }

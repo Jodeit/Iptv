@@ -2935,6 +2935,32 @@ function initTV() {
   }
   const backKey = (k) => k === 'Escape' || k === 'GoBack' || k === 'BrowserBack';
 
+  // On a TV, passing over a text field must not throw the on-screen keyboard up (Android raises it for any editable
+  // field that gets focus). Fields stay read-only while the remote moves over them, and OK opens the keyboard, like
+  // the TV's own settings. Back or leaving the field closes it again.
+  const TEXTY = 'input:not([type]), input[type="text"], input[type="password"], input[type="url"], input[type="search"], input[type="email"], input[type="number"], textarea';
+  const tvLock = (f) => { if (!f.readOnly || f.dataset.tvRo) { f.readOnly = true; f.dataset.tvRo = '1'; } };
+  const tvEditing = (f) => !!f?.dataset?.tvRo && !f.readOnly;
+  function tvEdit(f) {
+    f.readOnly = false;
+    f.blur(); f.focus(); // focus again now that it is editable, so the keyboard opens
+    try { const n = f.value.length; f.setSelectionRange?.(n, n); } catch { /* number fields */ }
+  }
+  if (!WEB) {
+    const lockAll = (root) => { if (root.matches?.(TEXTY)) tvLock(root); for (const f of root.querySelectorAll?.(TEXTY) || []) tvLock(f); };
+    lockAll(document.body);
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) lockAll(n); }).observe(document.body, { childList: true, subtree: true });
+    // Before the field's own Enter handler (which would submit an empty form): OK on a resting field opens the keyboard;
+    // while typing, Back closes it
+    addEventListener('keydown', (e) => {
+      const f = document.activeElement;
+      if (!f?.dataset?.tvRo) return;
+      if (f.readOnly && e.key === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) tvEdit(f); }
+      else if (!f.readOnly && backKey(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); f.readOnly = true; }
+    }, true);
+    document.addEventListener('focusout', (e) => { if (e.target.dataset?.tvRo && !e.target.readOnly) setTimeout(() => { if (document.activeElement !== e.target) e.target.readOnly = true; }, 0); }, true);
+  }
+
   // "Leave Tuner?" Back again leaves (the native app closes when Back isn't used); OK, or waiting, stays.
   const exitCard = el('div', 'tv-exit hidden');
   exitCard.innerHTML = '<div class="tv-exit-card"><b>Leave Tuner?</b><small>Press Back again to exit</small><div class="tv-exit-btns"><button class="btn" data-k="stay">Keep watching</button></div></div>';
@@ -2959,6 +2985,7 @@ function initTV() {
   }
   exitCard.querySelector('[data-k="stay"]').onclick = closeExit;
   function goBack() {
+    if (tvEditing(document.activeElement)) { document.activeElement.readOnly = true; return true; } // Back closes the keyboard first
     if (exitOpen()) { clearTimeout(exitTimer); exitCard.classList.add('hidden'); return false; } // the second Back: leave
     const s = screen();
     if (s === 'setup') { $('tvsSkip').click(); return true; }
@@ -2995,8 +3022,9 @@ function initTV() {
     if (synthetic) return;
     // "Leave Tuner?": Back leaves (handled by goBack), anything else keeps watching
     if (exitOpen() && !backKey(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) closeExit(); return; }
+
     const s = screen();
-    const typing = e.target.matches?.('input, textarea, select');
+    const typing = e.target.matches?.('input, textarea, select') && !(e.target.dataset?.tvRo && e.target.readOnly);
     if (backKey(e.key)) {
       if (s === 'gallery') return; // the gallery steps back out of a preview itself
       if (goBack()) { e.preventDefault(); e.stopImmediatePropagation(); }
