@@ -23,6 +23,8 @@ struct Game: Identifiable, Hashable {
     let leaders: [(String, String, String)] // golf: position, name, score
     let nets: Set<String>
     var when: When = .later
+    var league = ""          // "NBA", "Men's College Basketball": the scoreboard's sections
+    var leagueRank = 99
     var id: String { key }
 
     var period: String {
@@ -64,6 +66,17 @@ final class Sports: ObservableObject {
         (re("europa league"), "soccer/uefa.europa"),
         (re("nations league"), "soccer/uefa.nations"),
         (re("\\bgolf\\b|\\bpga\\b|masters|u\\.s\\. open|the open championship"), "golf/pga"),
+    ]
+    // Scoreboard sections: each sport split by league, in this order (js/sports.js LEAGUE_NAMES)
+    static let leagueNames: [(String, String)] = [
+        ("football/nfl", "NFL"), ("football/college-football", "College Football"),
+        ("basketball/nba", "NBA"), ("basketball/mens-college-basketball", "Men's College Basketball"), ("basketball/wnba", "WNBA"),
+        ("basketball/womens-college-basketball", "Women's College Basketball"),
+        ("baseball/mlb", "MLB"), ("hockey/nhl", "NHL"),
+        ("soccer/eng.1", "Premier League"), ("soccer/uefa.champions", "Champions League"), ("soccer/uefa.europa", "Europa League"),
+        ("soccer/usa.1", "MLS"), ("soccer/esp.1", "La Liga"), ("soccer/ger.1", "Bundesliga"), ("soccer/ita.1", "Serie A"),
+        ("soccer/uefa.nations", "Nations League"),
+        ("golf/pga", "PGA Tour"), ("golf/lpga", "LPGA Tour"),
     ]
     private static let sportNames = ["baseball": "Baseball", "basketball": "Basketball", "football": "Football", "golf": "Golf",
                                      "hockey": "Hockey", "soccer": "Soccer"]
@@ -107,7 +120,14 @@ final class Sports: ObservableObject {
                let (data, _) = try? await URLSession.shared.data(from: u),
                let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 ok = true
-                games = (d["events"] as? [[String: Any]] ?? []).compactMap { Self.normalize($0, league: league) }
+                let rank = Self.leagueNames.firstIndex { $0.0 == league } ?? 99
+                let name = rank < 99 ? Self.leagueNames[rank].1 : Self.sportOf(league)
+                games = (d["events"] as? [[String: Any]] ?? []).compactMap { ev in
+                    guard var g = Self.normalize(ev, league: league) else { return nil }
+                    g.league = name
+                    g.leagueRank = rank
+                    return g
+                }
             }
             boards[league] = (Date(), ok, games)
             pending.remove(league)

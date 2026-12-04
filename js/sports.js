@@ -23,6 +23,19 @@ const LEAGUES = [
   [/nations league/i, 'soccer/uefa.nations'],
   [/\bgolf\b|\bpga\b|masters|u\.s\. open|the open championship/i, 'golf/pga'],
 ];
+// Scoreboard sections: each sport split by league, in this order
+const LEAGUE_NAMES = [
+  ['football/nfl', 'NFL'], ['football/college-football', 'College Football'],
+  ['basketball/nba', 'NBA'], ['basketball/mens-college-basketball', "Men's College Basketball"], ['basketball/wnba', 'WNBA'],
+  ['basketball/womens-college-basketball', "Women's College Basketball"],
+  ['baseball/mlb', 'MLB'], ['hockey/nhl', 'NHL'],
+  ['soccer/eng.1', 'Premier League'], ['soccer/uefa.champions', 'Champions League'], ['soccer/uefa.europa', 'Europa League'],
+  ['soccer/usa.1', 'MLS'], ['soccer/esp.1', 'La Liga'], ['soccer/ger.1', 'Bundesliga'], ['soccer/ita.1', 'Serie A'], ['soccer/uefa.nations', 'Nations League'],
+  ['golf/pga', 'PGA Tour'], ['golf/lpga', 'LPGA Tour'],
+];
+const leagueBase = (league) => String(league || '').split('#', 1)[0];
+export const leagueName = (league) => LEAGUE_NAMES.find(([k]) => k === leagueBase(league))?.[1] || sportOf(league);
+export const leagueRank = (league) => { const i = LEAGUE_NAMES.findIndex(([k]) => k === leagueBase(league)); return i < 0 ? 99 : i; };
 const SPORT_NAMES = { baseball: 'Baseball', basketball: 'Basketball', football: 'Football', golf: 'Golf', hockey: 'Hockey', soccer: 'Soccer' };
 const BASE = 'https://site.api.espn.com/apis/site/v2/sports/';
 const FRESH = 60_000, RETRY = 5 * 60_000;
@@ -145,7 +158,7 @@ function games() {
     seen.add(key);
     const when = e.state === 'in' ? 'live' : e.state === 'post' ? 'final' : e.start < cut ? 'later' : e.start < cut + 864e5 ? 'tomorrow' : '';
     if (!when) continue;
-    const g = { ...e, when, sport: sportOf(league) };
+    const g = { ...e, when, sport: sportOf(league), league: leagueName(league), leagueRank: leagueRank(league) };
     for (const n of e.nets) { if (!index.has(n)) index.set(n, []); index.get(n).push(g); }
   }
   const order = { live: 0, later: 1, final: 2, tomorrow: 3 };
@@ -179,7 +192,7 @@ export function gamesFor(ch) {
   const list = games().get(chKey(ch)) || [];
   return list.map((e) => ({
     key: `${e.title}|${e.start}`,
-    title: e.title, when: e.when, sport: e.sport, leaderboard: e.leaderboard, standings: e.standings,
+    title: e.title, when: e.when, sport: e.sport, league: e.league, leagueRank: e.leagueRank, leaderboard: e.leaderboard, standings: e.standings,
     live: e.when === 'live', start: e.start, away: e.away, home: e.home, odds: e.odds,
     period: e.leaderboard ? e.detail : e.when === 'live' ? e.detail : e.when === 'final' ? e.detail || 'Final' : `Starts ${dayClock(e.start)}`,
     status: e.leaderboard ? `${e.detail}|${e.standings.map((p) => `${p.position}:${p.score}`).join(',')}` : e.when === 'live' ? [e.detail, e.score].filter(Boolean).join(' · ') : e.when === 'final' ? [e.detail || 'Final', e.score].filter(Boolean).join(' · ') : `starts ${dayClock(e.start)}`,

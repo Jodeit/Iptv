@@ -216,8 +216,9 @@ function initTV() {
       g,
       ch: Object.create(ch, { _game: { value: g }, _real: { value: ch }, _gkey: { value: `${ch.id}|${g.key}` }, _sect: { value: '', writable: true } }),
     }));
-    scoreData.sort((a, b) => a.g.sport.localeCompare(b.g.sport) || order[a.g.when] - order[b.g.when] || (a.g.when === 'final' ? b.g.start - a.g.start : a.g.start - b.g.start));
-    scoreData.forEach((x, k) => { x.ch._sect = k === 0 || scoreData[k - 1].g.sport !== x.g.sport ? x.g.sport : ''; });
+    // A section per league (NFL, College Football, NBA, Men's College Basketball…), grouped by sport
+    scoreData.sort((a, b) => a.g.sport.localeCompare(b.g.sport) || a.g.leagueRank - b.g.leagueRank || order[a.g.when] - order[b.g.when] || (a.g.when === 'final' ? b.g.start - a.g.start : a.g.start - b.g.start));
+    scoreData.forEach((x, k) => { x.ch._sect = k === 0 || scoreData[k - 1].g.league !== x.g.league ? x.g.league : ''; });
   }
   let scoreData = [], scoreSig = '', showTomorrow = false;
   const dayBtn = { _day: true, id: '__day', name: '' };

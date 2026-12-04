@@ -275,6 +275,7 @@ final class AppModel: ObservableObject {
         }
         return best.values.map { ScoreRow(game: $0.0, channel: $0.1) }.sorted { a, b in
             if a.game.sport != b.game.sport { return a.game.sport < b.game.sport }
+            if a.game.leagueRank != b.game.leagueRank { return a.game.leagueRank < b.game.leagueRank }
             if a.game.when != b.game.when { return a.game.when.rawValue < b.game.when.rawValue }
             return a.game.when == .final ? a.game.start > b.game.start : a.game.start < b.game.start
         }

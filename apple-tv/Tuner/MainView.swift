@@ -247,20 +247,29 @@ struct ScoreGrid: View {
         }
     }
 
+    // The rail's label for a league
+    static func short(_ league: String) -> String {
+        ["College Football": "NCAAF", "Men's College Basketball": "NCAAM", "Women's College Basketball": "NCAAW",
+         "Premier League": "EPL", "Champions League": "UCL", "Europa League": "UEL", "Nations League": "UNL",
+         "PGA Tour": "PGA", "LPGA Tour": "LPGA"][league] ?? league
+    }
+
     var body: some View {
+        // A section per league (NFL, College Football, NBA…), in the board's order
         var sports: [String] = []
-        for r in board where !sports.contains(r.game.sport) { sports.append(r.game.sport) }
+        var sportOf: [String: String] = [:]
+        for r in board where !sports.contains(r.game.league) { sports.append(r.game.league); sportOf[r.game.league] = r.game.sport }
         return ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 0) {
                 if sports.count > 1 {
                     ScrollView {
                         VStack(spacing: 18) {
                             ForEach(sports, id: \.self) { sport in
-                                let n = board.filter { $0.game.sport == sport }.count
+                                let n = board.filter { $0.game.league == sport }.count
                                 Button { showing = sport; withAnimation { proxy.scrollTo(sport, anchor: .top) } } label: {
                                     VStack(spacing: 6) {
-                                        Image(systemName: Self.icon(sport)).font(.system(size: 40))
-                                        Text("\(sport) \(n)").font(.caption2).lineLimit(1).fixedSize()
+                                        Image(systemName: Self.icon(sportOf[sport] ?? "")).font(.system(size: 40))
+                                        Text("\(Self.short(sport)) \(n)").font(.caption2).lineLimit(1).fixedSize()
                                     }
                                     .frame(width: 150, height: 110)
                                 }
@@ -279,12 +288,12 @@ struct ScoreGrid: View {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(sports, id: \.self) { sport in
                             HStack(spacing: 14) {
-                                Image(systemName: Self.icon(sport))
+                                Image(systemName: Self.icon(sportOf[sport] ?? ""))
                                 Text(sport)
                             }
                             .font(.title3).bold().id(sport)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
-                                ForEach(board.filter { $0.game.sport == sport }) { row in
+                                ForEach(board.filter { $0.game.league == sport }) { row in
                                     Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
                                         .buttonStyle(.card)
                                         .focused($tile, equals: row.id)
@@ -298,7 +307,7 @@ struct ScoreGrid: View {
             }
             // The rail follows the game you're on
             .onChange(of: tile) { _, id in
-                if let id, let r = board.first(where: { $0.id == id }) { showing = r.game.sport }
+                if let id, let r = board.first(where: { $0.id == id }) { showing = r.game.league }
             }
             // Resting on an icon brings its sport to the top
             .onChange(of: rail) { _, sport in
