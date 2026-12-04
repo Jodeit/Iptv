@@ -437,7 +437,7 @@ function initTV() {
     bar.classList.toggle('on', pct != null);
     if (pct != null) bar.firstElementChild.style.width = `${Math.min(100, Math.max(0, pct))}%`;
     q('.osd-hint').textContent = updateReady ? 'Update ready: installs when you pause or leave'
-      : zapOpen() ? 'OK watch     ▶ full guide     ◀ close'
+      : zapOpen() ? 'OK watch     ◀ ▶ full guide     BACK close'
       : QB ? (live ? 'Trigger or stick: guide' : 'Trigger: controls  ·  Stick ◀▶: skip 10 s')
       : live ? '▼ channels     ◀ guide     ▲ controls' : '◀ ▶ skip     OK controls';
   }
@@ -517,6 +517,24 @@ function initTV() {
   }
   zap.addEventListener('click', (e) => { const r = e.target.closest('.zap-row'); if (r) zapPick(+r.dataset.i); });
   setInterval(() => { if (zapOpen()) paintZap(); }, 3000); // guide lines fill in as they arrive
+  // Tuning: until the picture appears, say so in the middle of the screen, so a slow channel doesn't look frozen
+  const tuning = el('div', 'tv-tuning hidden');
+  tuning.innerHTML = '<i class="tv-spin"></i><b></b><small></small>';
+  document.body.append(tuning);
+  let tuneFor = null, tuneAt = 0;
+  setInterval(() => {
+    const c = O()?.state.current;
+    const show = !!c && !html.classList.contains('tv-picture') && !casting() && (screen() === 'player' || html.classList.contains('tv-booting'));
+    if (c !== tuneFor) { tuneFor = c; tuneAt = Date.now(); }
+    if (show) {
+      ready();
+      const secs = Math.round((Date.now() - tuneAt) / 1000);
+      tuning.querySelector('b').textContent = `Tuning to ${c.clean || cleanName(c.name)}…`;
+      tuning.querySelector('small').textContent = secs >= 8 ? `Still connecting · ${secs} s${WEB ? '' : ' · ▼ to pick another channel'}` : '';
+    }
+    tuning.classList.toggle('hidden', !show);
+  }, 250);
+
   // A different channel started: say what it is.
   let lastShown = null;
   setInterval(() => {
@@ -771,7 +789,7 @@ function initTV() {
     if (tab === 'search') { bodyEl.querySelector('.tvh-search-input')?.focus(); return; }
     if (tab === 'dash') { bodyEl.querySelector('.dash-tile')?.focus(); return; }
     if (tab === 'sports') { (bodyEl.querySelector('.sp-card.on') || bodyEl.querySelector('.sp-card') || bodyEl.querySelector('.sp-lg.on'))?.focus(); return; }
-    if (tab === 'vod') { chipsEl.querySelector('.tvh-chip')?.focus(); return; }
+    if (tab === 'vod') { (bodyEl.querySelector('.tvh-hero') || bodyEl.querySelector('.tvh-row:not(.skel)') || chipsEl.querySelector('.tvh-chip'))?.focus(); return; }
     if (tab === 'phone') { [...bodyEl.querySelectorAll(FOCUSABLE)].find(visible)?.focus(); return; }
     (bodyEl.querySelector('.tvh-row.playing') || bodyEl.querySelector('button'))?.focus();
   }
@@ -2803,7 +2821,7 @@ function initTV() {
           ? guidePictureReturn
           : bodyEl.querySelector('.tvh-row.playing') || bodyEl.querySelector('.tvh-row') || chipsEl.querySelector('.tvh-chip');
         target?.focus();
-      }
+      } else if (key === 'ArrowUp') (tabsEl.querySelector('.tvh-tab.on') || tabsEl.querySelector('.tvh-tab'))?.focus();
       return true;
     }
     const tabs = [...tabsEl.querySelectorAll('.tvh-tab'), ...(verEl ? [verEl] : [])];
@@ -2822,7 +2840,7 @@ function initTV() {
     }
     if (t?.classList.contains('tvh-chip')) {
       const chips = [...chipsEl.querySelectorAll('.tvh-chip')];
-      if (key === 'ArrowRight') { focusFirstInBody(); return true; }
+      if (key === 'ArrowRight') { if (tab === 'vod') (bodyEl.querySelector('.tvh-hero') || bodyEl.querySelector('.tvh-row:not(.skel)') || bodyEl.querySelector('button'))?.focus(); else focusFirstInBody(); return true; }
       if (key === 'ArrowLeft' || (key === 'ArrowUp' && chips[0] === t)) { toTabs(); return true; }
       return false;
     }
@@ -2841,7 +2859,7 @@ function initTV() {
       else if (key === 'ArrowLeft') {
         if (+t.dataset.i > 0) heroStep(t, -1);
         else (chipsEl.querySelector('.tvh-chip.on:not(.mode)') || chipsEl.querySelector('.tvh-chip') || tabsEl.querySelector('.tvh-tab.on'))?.focus();
-      } else if (key === 'ArrowUp') toTabs();
+      } else if (key === 'ArrowUp') (tabsEl.querySelector('.tvh-tab.on') || tabsEl.querySelector('.tvh-tab'))?.focus();
       else if (key === 'ArrowDown') { const r = bodyEl.querySelector('.tvh-row'); r?.focus(); r?.scrollIntoView({ block: 'nearest' }); }
       return true;
     }
@@ -2917,7 +2935,31 @@ function initTV() {
   }
   const backKey = (k) => k === 'Escape' || k === 'GoBack' || k === 'BrowserBack';
 
+  // "Leave Tuner?" Back again leaves (the native app closes when Back isn't used); OK, or waiting, stays.
+  const exitCard = el('div', 'tv-exit hidden');
+  exitCard.innerHTML = '<div class="tv-exit-card"><b>Leave Tuner?</b><small>Press Back again to exit</small><div class="tv-exit-btns"><button class="btn" data-k="stay">Keep watching</button></div></div>';
+  document.body.append(exitCard);
+  let exitTimer = 0, exitReturn = null;
+  const exitOpen = () => !exitCard.classList.contains('hidden');
+  function askExit() {
+    exitReturn = document.activeElement;
+    const stay = exitCard.querySelector('[data-k="stay"]');
+    stay.textContent = O().state.current ? 'Keep watching' : 'Stay';
+    exitCard.classList.remove('hidden');
+    stay.focus();
+    clearTimeout(exitTimer);
+    exitTimer = setTimeout(closeExit, 6000);
+  }
+  function closeExit() {
+    clearTimeout(exitTimer);
+    if (!exitOpen()) return;
+    exitCard.classList.add('hidden');
+    if (isOpen.home() && html.classList.contains('tv-picture') && O().state.current) closeHome();
+    else if (exitReturn?.isConnected) exitReturn.focus();
+  }
+  exitCard.querySelector('[data-k="stay"]').onclick = closeExit;
   function goBack() {
+    if (exitOpen()) { clearTimeout(exitTimer); exitCard.classList.add('hidden'); return false; } // the second Back: leave
     const s = screen();
     if (s === 'setup') { $('tvsSkip').click(); return true; }
     if (s === 'gallery') {
@@ -2935,11 +2977,11 @@ function initTV() {
         return true;
       }
       // With a picture behind it, Back returns to the picture (no channel banner). With nothing playing there is
-      // nowhere to return to, so Back leaves the app.
-      if (!document.documentElement.classList.contains('tv-picture') || !O().state.current) return false;
-      // On the TV, Back twice from the picture leaves the app (it reopens on the same channel). In a browser there is
-      // no app to leave, so it returns to the picture.
-      if (!WEB && menuViaBack) { menuViaBack = false; return false; }
+      // nowhere to return to, so Back asks before leaving the app.
+      if (!document.documentElement.classList.contains('tv-picture') || !O().state.current) { if (WEB) return false; askExit(); return true; }
+      // On the TV, Back from the menu that Back opened asks before leaving the app. In a browser there is no app to
+      // leave, so it returns to the picture.
+      if (!WEB && menuViaBack) { menuViaBack = false; askExit(); return true; }
       closeHome();
       return true;
     }
@@ -2951,6 +2993,8 @@ function initTV() {
   addEventListener('keydown', (e) => {
     lastKey = Date.now();
     if (synthetic) return;
+    // "Leave Tuner?": Back leaves (handled by goBack), anything else keeps watching
+    if (exitOpen() && !backKey(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) closeExit(); return; }
     const s = screen();
     const typing = e.target.matches?.('input, textarea, select');
     if (backKey(e.key)) {
@@ -2995,6 +3039,8 @@ function initTV() {
           rowPressed = true; // the release that follows this press plays the row
           return;
         }
+        // OK on the picture window in the guide: full screen
+        if (s === 'home' && t === $('flatStage') && guideOn() && O().state.current) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) closeHome(); return; }
         if (t && t !== document.body) { e.preventDefault(); e.stopImmediatePropagation(); t.click(); }
         return;
       }
@@ -3007,7 +3053,7 @@ function initTV() {
       const k = e.key;
       if (k === 'ArrowUp' || k === 'ChannelUp') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(-1); return; }
       if (k === 'ArrowDown' || k === 'ChannelDown') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(1); return; }
-      if (k === 'ArrowLeft') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); return; }
+      if (k === 'ArrowLeft') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
       if (k === 'ArrowRight') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
       if (k === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) zapPick(); return; }
     }

@@ -1850,3 +1850,22 @@ html.theme-dark .pl-device { background: rgba(255,255,255,.05); }
 @media (max-height: 600px) { .pl-type { padding: 9px 12px; } .pl-qr { width: 110px; } .pl-device { padding: 12px; gap: 7px; } }
 /* The splash on black */
 html.theme-dark.tv-booting body::before { background-color: #000; background-image: url("../img/tuna.svg"), radial-gradient(120% 95% at 28% 8%, #1c1c1f 0%, #070707 60%, #000 100%); }
+
+/* ---------- Tuning card and "Leave Tuner?" (v0.37) ---------- */
+.tv-tuning { position: fixed; left: 50%; top: 36%; transform: translate(-50%, -50%); z-index: 1000; display: grid; justify-items: center; gap: 10px; padding: 22px 30px; border-radius: 22px;
+  background: rgba(12,12,14,.72); backdrop-filter: blur(14px); color: #f3f1ec; text-align: center; pointer-events: none; }
+.tv-tuning b { font-size: 22px; }
+.tv-tuning small { font-size: 15px; color: #a9a59c; min-height: 1em; }
+.tv-tuning small:empty { display: none; }
+.tv-spin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255,255,255,.18); border-top-color: #f1c26b; animation: tv-spin .9s linear infinite; }
+@keyframes tv-spin { to { transform: rotate(360deg); } }
+html.home-open .tv-tuning, html.detail-open .tv-tuning { display: none; }
+.tv-exit { position: fixed; inset: 0; z-index: 1001; display: grid; place-items: center; background: rgba(0,0,0,.55); }
+.tv-exit-card { display: grid; justify-items: center; gap: 10px; padding: 28px 40px; border-radius: 24px; background: #17171a; color: #f3f1ec; box-shadow: 0 30px 60px rgba(0,0,0,.7); text-align: center; }
+.tv-exit-card b { font-size: 26px; }
+.tv-exit-card small { font-size: 16px; color: #a9a59c; }
+.tv-exit-btns { margin-top: 8px; }
+.tv-exit-btns .btn:focus { outline: 3px solid #fff; outline-offset: 3px; }
+/* The splash shows that something is happening */
+html.tv-booting body::after { content: ''; position: fixed; left: 50%; top: calc(50% + min(17vw, 160px)); width: 34px; height: 34px; margin-left: -17px; z-index: 1000; visibility: visible !important;
+  border-radius: 50%; border: 3px solid rgba(255,255,255,.18); border-top-color: #f1c26b; animation: tv-spin .9s linear infinite; }

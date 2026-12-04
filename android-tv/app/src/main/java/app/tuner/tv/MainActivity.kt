@@ -27,7 +27,8 @@ import android.widget.FrameLayout
  *  - forward media keys and Back to the page.
  */
 class MainActivity : Activity() {
-    private companion object { val PLASTER = Color.parseColor("#EBDFB8") }
+    // Behind the page until it paints: black like the page (v0.31), so nothing cream flashes at start
+    private companion object { val PLASTER = Color.BLACK }
 
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
