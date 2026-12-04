@@ -148,34 +148,63 @@ final class AppModel: ObservableObject {
     }
 
     // ---------- Playlist ----------
+    // Opens on the channel list saved last time, so the app (and the channel you were watching) is up in a second or
+    // two; signing in and the fresh list follow in the background. With nothing saved it waits, as before.
     func open(_ p: Playlist) async {
         guard let account = XtreamAccount(playlistURL: p.url) else { return }
-        phase = .loading("Signing in to \(p.name)…")
         let c = XtreamClient(account: account)
+        if let saved = ChannelCache.load(key: p.key), !saved.isEmpty {
+            show(saved, client: c, playlist: p)
+            Task { await refresh(c, p) }
+            return
+        }
+        phase = .loading("Signing in to \(p.name)…")
         do {
-            try await c.login()
-            phase = .loading("Loading channels…")
-            _ = try await c.liveCategories()
-            let raw = try await c.liveChannels(category: nil)
-            let filter = doc?.contentFilter ?? ContentFilter(nil)
-            var list = raw.filter { filter.keepsLive($0.group) }
-            if filter.localOnly { list = Normalize.localFilter(list, home: filter.market.isEmpty ? Normalize.defaultMarket : filter.market) }
-            if filter.dedupe { list = Normalize.dedupe(list, favorites: favorites) }
-            client = c
-            playlist = p
-            Store.playlistKey = p.key
-            channels = list
-            TunerShortcuts.updateAppShortcutParameters() // Siri learns this playlist's channel names
-            var seen = Set<String>()
-            groups = list.compactMap { ch in seen.insert(ch.group).inserted ? Category(id: ch.group, name: ch.group) : nil }
-            epg.reset()
-            guide = [:]
-            vod = [.movie: VodShelf(kind: .movie), .series: VodShelf(kind: .series)]
-            phase = .ready
-            sports.wantAll()
-            loadGuide()
+            show(try await fetch(c, status: true), client: c, playlist: p)
         } catch {
             phase = .failed("\(p.name): \(error.localizedDescription)")
+        }
+    }
+
+    private func fetch(_ c: XtreamClient, status: Bool) async throws -> [Channel] {
+        try await c.login()
+        if status { phase = .loading("Loading channels…") }
+        _ = try await c.liveCategories()
+        let raw = try await c.liveChannels(category: nil)
+        let filter = doc?.contentFilter ?? ContentFilter(nil)
+        var list = raw.filter { filter.keepsLive($0.group) }
+        if filter.localOnly { list = Normalize.localFilter(list, home: filter.market.isEmpty ? Normalize.defaultMarket : filter.market) }
+        if filter.dedupe { list = Normalize.dedupe(list, favorites: favorites) }
+        if let key = Store.playlistKey ?? playlist?.key { ChannelCache.save(list, key: key) }
+        return list
+    }
+
+    private func show(_ list: [Channel], client c: XtreamClient, playlist p: Playlist) {
+        client = c
+        playlist = p
+        Store.playlistKey = p.key
+        setChannels(list)
+        epg.reset()
+        guide = [:]
+        vod = [.movie: VodShelf(kind: .movie), .series: VodShelf(kind: .series)]
+        phase = .ready
+        sports.wantAll()
+        loadGuide()
+    }
+
+    private func setChannels(_ list: [Channel]) {
+        channels = list
+        TunerShortcuts.updateAppShortcutParameters() // Siri learns this playlist's channel names
+        var seen = Set<String>()
+        groups = list.compactMap { ch in seen.insert(ch.group).inserted ? Category(id: ch.group, name: ch.group) : nil }
+    }
+
+    // The saved list was shown; swap in the provider's current one quietly (the guide reloads if channels changed)
+    private func refresh(_ c: XtreamClient, _ p: Playlist) async {
+        guard let fresh = try? await fetch(c, status: false), !fresh.isEmpty, playlist?.key == p.key else { return }
+        if fresh.map(\.id) != channels.map(\.id) || fresh.map(\.epgID) != channels.map(\.epgID) {
+            setChannels(fresh)
+            loadGuide()
         }
     }
 

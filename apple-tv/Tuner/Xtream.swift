@@ -28,7 +28,7 @@ struct Category: Identifiable, Hashable {
     var isFavorites: Bool { id == Category.favoritesID }
 }
 
-struct Channel: Identifiable, Hashable {
+struct Channel: Identifiable, Hashable, Codable {
     let id: String // the stream URL, as the web app uses it (favourites are keyed by it)
     let streamID: Int
     let num: Int
