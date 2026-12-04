@@ -6,6 +6,7 @@ struct SearchView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var playback: Playback
     @State private var query = ""
+    @ObservedObject private var siri = SiriRouter.shared
 
     var body: some View {
         NavigationStack {
@@ -13,7 +14,16 @@ struct SearchView: View {
                 .searchable(text: $query, prompt: "Channels, shows, games, movies")
                 .navigationDestination(for: VodItem.self) { VodDetail(item: $0) }
                 .task { app.startShelf(.movie); app.startShelf(.series) }
+                .onAppear(perform: takeSiri)
+                .onChange(of: siri.search) { _, _ in takeSiri() }
         }
+    }
+
+    // Words Siri heard ("Search Tuner" → "Survivor") go straight into the field
+    private func takeSiri() {
+        guard let q = siri.search else { return }
+        siri.search = nil
+        query = q
     }
 
     private var words: [String] {

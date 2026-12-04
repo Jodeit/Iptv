@@ -15,6 +15,7 @@ struct NowItem: Identifiable, Hashable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    static weak var shared: AppModel? // for Siri's channel lookups (SiriIntents.swift)
     enum Phase: Equatable { case starting, linking, loading(String), ready, failed(String) }
 
     @Published var phase: Phase = .starting
@@ -43,6 +44,7 @@ final class AppModel: ObservableObject {
     private var bag: Set<AnyCancellable> = []
 
     init() {
+        AppModel.shared = self
         // Scores and per-channel guide data repaint whatever shows them
         sports.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
         epg.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
@@ -162,6 +164,7 @@ final class AppModel: ObservableObject {
             playlist = p
             Store.playlistKey = p.key
             channels = list
+            TunerShortcuts.updateAppShortcutParameters() // Siri learns this playlist's channel names
             var seen = Set<String>()
             groups = list.compactMap { ch in seen.insert(ch.group).inserted ? Category(id: ch.group, name: ch.group) : nil }
             epg.reset()

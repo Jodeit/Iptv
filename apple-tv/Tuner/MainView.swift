@@ -21,6 +21,7 @@ struct MainView: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var playback = Playback()
     @State private var tab = 1 // opens on Live
+    @ObservedObject private var siri = SiriRouter.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -34,6 +35,30 @@ struct MainView: View {
         .environmentObject(playback)
         .fullScreenCover(item: $playback.item) { item in
             PlayerView(start: item).environmentObject(app)
+        }
+        .onAppear(perform: handleSiri)
+        .onChange(of: siri.ask) { _, _ in handleSiri() }
+    }
+
+    // A Siri request (SiriIntents.swift): tune to the channel, or open Search with the words
+    private func handleSiri() {
+        guard let ask = siri.ask else { return }
+        siri.ask = nil
+        switch ask {
+        case .search(let q):
+            tab = 0
+            siri.search = q
+        case .play(let id):
+            let list = app.channels
+            let spoken = id.hasPrefix("say:") ? String(id.dropFirst(4)) : ""
+            let target = list.first { $0.id == id } ?? ChannelFinder.find(spoken, in: list, favorites: app.favorites).first
+            if let ch = target, let i = list.firstIndex(of: ch) {
+                playback.item = .live(list, i)
+            } else {
+                playback.item = nil
+                tab = 0
+                siri.search = spoken
+            }
         }
     }
 }
