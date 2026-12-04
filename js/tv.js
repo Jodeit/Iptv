@@ -20,7 +20,7 @@ import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex, isDarkWall } from './tv-wall.js';
-import { byPopularity } from './popular.js';
+import { byPopularity, networkKey, viewers } from './popular.js';
 import { installBackToMenu } from './back-nav.js';
 import { leftText, progressOf, scheduleFor, nearestCorner, nextCorner } from './schedule.js';
 
@@ -1077,7 +1077,7 @@ function initTV() {
   bodyEl.addEventListener('focusin', (e) => {
     const row = e.target.closest?.('.tvh-row');
     if (row && tab === 'vod') { vodFocusI = +row.dataset.i; return; }
-    if (row && tab === 'search' && kindOf(listCache[+row.dataset.i]) !== 'live') return;
+    if (row && tab === 'search' && kindOf(listCache[+row.dataset.i]) !== 'live') { infoEl.classList.add('hidden'); return; } // a movie or show: its poster says it
     if (row) { requestAround(+row.dataset.i); paintInfo(listCache[+row.dataset.i]); if (guideOn() && tab === 'live') paintCap(listCache[+row.dataset.i]); }
   });
   // With a mouse, pointing at a row is enough to see its schedule
@@ -1098,7 +1098,19 @@ function initTV() {
     if (searchRowsEl) searchRowsEl.replaceChildren();
 
     if (!query) {
-      status.textContent = 'Search live channels, movies, and shows. Focus the box and use the microphone on the on-screen keyboard to speak.';
+      const groups = searchSuggestions();
+      status.textContent = groups.length ? 'Popular right now. Type to search all your channels, movies and shows.'
+        : 'Search live channels, movies, and shows. Focus the box and use the microphone on the on-screen keyboard to speak.';
+      searchResults = listCache = groups.flatMap((g) => g.items);
+      if (searchRowsEl) {
+        let i = 0;
+        for (const g of groups) {
+          searchRowsEl.append(el('h3', 'tvh-search-head', esc(g.label)));
+          for (const it of g.items) searchRowsEl.append(rowFor(it, i++));
+        }
+        shown = i;
+      }
+      return;
     } else if (!searchSubmitted) {
       status.textContent = `Press Search or Enter to search your full library · ${searchResults.length.toLocaleString()} quick matches so far`;
     } else if (searchPending.length) {
@@ -1113,6 +1125,55 @@ function initTV() {
         searchRowsEl.append(el('p', 'tvh-empty tvh-search-empty', `No matches for “${esc(query)}”.`));
       }
     }
+  }
+
+  // Before anything is typed: the most-watched networks you have (popular.js), then this week's trending movies and
+  // shows on TMDB that your provider carries (the newest titles without a TMDB key). Typing still searches everything.
+  const suggestCache = { movie: null, series: null }; // kind → { n, label, items }
+  const suggestLoading = new Set();
+  function popularChannels(n = 12) {
+    const seen = new Set(), out = [];
+    for (const ch of byPopularity(liveAll())) {
+      if (out.length >= n || !viewers(ch)) break;
+      const k = ch.net || networkKey(ch.clean || ch.name); // one "Fox News" tile, not its East, West and HD copies
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(ch);
+    }
+    return out;
+  }
+  function suggestedTitles(kind) {
+    if (!T().hasKind(kind)) return null;
+    const idx = loadVodIndex(kind), have = suggestCache[kind];
+    if (have && idx.state === 'done' && have.n === idx.items.length) return have;
+    if (!suggestLoading.has(kind)) {
+      suggestLoading.add(kind);
+      idx.promise.then(async ({ items }) => {
+        const found = heroTrending() ? await T().vod.trending(kind, items).catch(() => null) : null;
+        const picks = found?.length ? found.map((x) => x.item)
+          : items.filter((it) => it.logo).sort((a, b) => (b.added || 0) - (a.added || 0) || (b.rating || 0) - (a.rating || 0)).slice(0, 12);
+        const what = kind === 'series' ? 'shows' : 'movies';
+        suggestCache[kind] = { n: items.length, label: found?.length ? `Trending ${what} this week` : `New ${what}`, items: picks };
+      }).catch(() => {}).finally(() => {
+        suggestLoading.delete(kind);
+        if (tab === 'search' && !(bodyEl.querySelector('.tvh-search-input')?.value.trim())) {
+          const a = document.activeElement, inRows = a?.closest?.('.tvh-search-results'), at = inRows ? +a.dataset.i : -1;
+          drawSearchResults(); // the new titles go after the channels, so the card in focus keeps its place
+          if (inRows) searchRowsEl?.querySelector(`[data-i="${at}"]`)?.focus({ preventScroll: true });
+        }
+      });
+    }
+    return have;
+  }
+  function searchSuggestions() {
+    const groups = [];
+    const ch = popularChannels();
+    if (ch.length) groups.push({ label: 'Popular channels', items: ch });
+    for (const kind of ['movie', 'series']) {
+      const g = suggestedTitles(kind);
+      if (g?.items.length) groups.push({ label: g.label, items: g.items });
+    }
+    return groups;
   }
 
   async function submitSearch() {

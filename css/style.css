@@ -1999,3 +1999,7 @@ html.tv:not(.tv-web).mini-player .tvh-body.dash .dash-grid { grid-template-rows:
 .tvh-cap .cap-fav b { font-size: 13px; font-weight: 700; color: inherit; }
 .tvh-cap .cap-fav small { font-size: 12px; font-weight: 500; color: var(--ink-3, #888); }
 .tvh-cap .cap-fav.on { color: var(--brass, #e8b64c); }
+
+/* Search before typing: popular channels, trending movies and shows, each under a small heading */
+.tvh-search-head { grid-column: 1 / -1; margin: 10px 0 -4px; font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3, #888); }
+.tvh-search-head:first-child { margin-top: 0; }
