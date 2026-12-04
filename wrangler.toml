@@ -4,9 +4,17 @@
 name = "o3xr-iptv"
 main = "proxy/worker.js"
 compatibility_date = "2025-09-01"
+# Don't let a deploy wipe variables set in the Cloudflare dashboard (e.g. ALLOWED_EMAILS, LOG_READ_KEY)
+keep_vars = true
 
 [assets]
 directory = "."
+
+# Sign in with Google (proxy/accounts.js). The client ID is public. Google Cloud project "Tuner IPTV" (tuner-iptv),
+# Google Auth Platform → Clients → "Tuner web". AUTH_SECRET is optional (set it as a secret to choose your own);
+# ALLOWED_EMAILS can be added in the dashboard.
+[vars]
+GOOGLE_CLIENT_ID = "10400490407-gvp0jfb4ljl9lndmcbofi6onntu068tj.apps.googleusercontent.com"
 
 # Profile sync storage. No id needed: Wrangler creates the namespace on first deploy.
 [[kv_namespaces]]

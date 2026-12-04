@@ -194,20 +194,18 @@ Google account, no codes needed. In Chrome it signs you in by itself after you'v
 device join the account the first time you sign in there; deleting a profile takes it off the account too. The
 Android TV and Quest apps still link through a phone (Google doesn't allow sign-in inside an app's web view).
 
-Signed-in profiles are no longer end-to-end encrypted: the server keeps the account's profile secrets (encrypted with
-`AUTH_SECRET`) so a new browser can open them. Profiles you don't sign in with work exactly as before.
+Signed-in profiles are no longer end-to-end encrypted: the server keeps the account's profile secrets (encrypted with the
+server's sign-in key) so a new browser can open them. Profiles you don't sign in with work exactly as before.
 
-To turn it on:
+This deployment is set up: the Google Cloud project is "Tuner IPTV" (`tuner-iptv`), its Web client ID is in
+`wrangler.toml` as `GOOGLE_CLIENT_ID`, and the session key is generated on first use and kept in the Worker's storage
+(set an `AUTH_SECRET` secret to choose your own; changing it later signs everyone out). While the Google project is
+in Testing, only its test users can sign in (add them under Google Auth Platform → Audience), or publish it (basic
+scopes need no review). `ALLOWED_EMAILS` (comma-separated, set in the dashboard) limits sign-in further.
 
-1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials) → create a project → **OAuth consent
-   screen** (External; the default openid, email and profile scopes need no review) → **Create credentials → OAuth
-   client ID → Web application**. Authorized JavaScript origins: your app's address (e.g.
-   `https://iptv.example.workers.dev`) and `http://localhost:8080` for local use. No redirect URI is needed.
-2. Cloudflare → the Worker → **Settings → Variables and secrets**: `GOOGLE_CLIENT_ID` (text) = the client ID,
-   `AUTH_SECRET` (secret) = a long random string (`openssl rand -base64 32`), and optionally `ALLOWED_EMAILS`
-   (text), comma-separated, to let only those accounts sign in. With `server.js`, set the same environment variables.
-
-Changing `AUTH_SECRET` signs everyone out and makes stored accounts unreadable, so keep it.
+For your own deployment: create a Web application OAuth client in Google Cloud Console with your app's address and
+`http://localhost:8080` as authorized JavaScript origins, and put its ID in `GOOGLE_CLIENT_ID` (with `server.js`, an
+environment variable).
 
 ## Home proxy (when Cloudflare can't reach your provider)
 

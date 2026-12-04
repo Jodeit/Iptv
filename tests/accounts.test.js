@@ -34,6 +34,16 @@ test('config hides sign-in until a client ID and secret are set', async () => {
   assert.equal((await handleProfileApi({ method: 'POST', path: '/api/auth/google', body: {} }, store, {})).status, 503);
 });
 
+test('without AUTH_SECRET a key is generated once and reused', async () => {
+  const store = memStore();
+  const opts = { auth: { googleClientId: CLIENT }, fetchJwks };
+  const r = await handleProfileApi({ method: 'POST', path: '/api/auth/google', body: { credential: await googleToken({}) } }, store, opts);
+  assert.equal(r.status, 200);
+  const got = await handleProfileApi({ method: 'GET', path: '/api/account', authorization: `Bearer ${r.body.session}` }, store, opts);
+  assert.equal(got.status, 200);
+  assert.equal(got.body.email, 'tom@example.com');
+});
+
 test('sign in, add profiles, and a second device sees them', async () => {
   const store = memStore();
   const r = await call(store, { method: 'POST', path: '/api/auth/google', body: { credential: await googleToken({ name: 'Tom' }) } });

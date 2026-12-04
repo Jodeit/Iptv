@@ -13,8 +13,9 @@
 // The session is our own signed token ({ a: account id, exp }), sent as "Authorization: Bearer …", so it
 // works the same from the website, the TV apps and the local server.js.
 //
-// Config (`opts.auth`): { googleClientId, secret, allowedEmails } from the GOOGLE_CLIENT_ID and AUTH_SECRET
-// variables and the optional ALLOWED_EMAILS (comma-separated; empty = anyone with a Google account).
+// Config (`opts.auth`): { googleClientId, secret, allowedEmails } from the GOOGLE_CLIENT_ID variable (wrangler.toml)
+// and the optional AUTH_SECRET (if unset, one is generated and kept in the server's storage) and ALLOWED_EMAILS
+// (comma-separated; empty = anyone with a Google account who can get past the Google project's test-user list).
 
 import { profileOp, cellFor } from './profiles-api.js';
 
@@ -37,14 +38,16 @@ const b64u = {
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const json = (status, body) => ({ status, body });
 
-export const authConfigured = (auth) => !!(auth?.googleClientId && auth?.secret);
+export const authConfigured = (auth) => !!auth?.googleClientId;
 
 export async function handleAccountApi({ method, path, body, authorization }, store, opts = {}) {
-  const auth = opts.auth || {};
   if (path === '/api/auth/config' && method === 'GET') {
-    return json(200, { google: authConfigured(auth) ? auth.googleClientId : null });
+    return json(200, { google: authConfigured(opts.auth) ? opts.auth.googleClientId : null });
   }
-  if (!authConfigured(auth)) return json(503, { error: 'Sign-in is not set up on this server' });
+  if (!authConfigured(opts.auth)) return json(503, { error: 'Sign-in is not set up on this server' });
+  // Without an AUTH_SECRET variable, the server makes one up once and keeps it in its own storage
+  const auth = { ...opts.auth, secret: opts.auth.secret || await storedSecret(store, opts) };
+  opts = { ...opts, auth };
 
   if (path === '/api/auth/google' && method === 'POST') {
     let claims;
@@ -125,6 +128,18 @@ async function updateAccount(id, store, opts, fn, { mustExist = false } = {}) {
 async function accountId(provider, sub) {
   if (!sub) throw new Error('no subject');
   return hex(await crypto.subtle.digest('SHA-256', enc.encode(`tuner-account:${provider}:${sub}`)));
+}
+
+// Generated on first use. Written with version 0, so if two requests race, both end up with the first one's.
+async function storedSecret(store, opts) {
+  const op = accountOp('server-secret', store, opts);
+  const got = await op('GET');
+  if (got.status === 200) return got.body.data;
+  const fresh = b64u.enc(crypto.getRandomValues(new Uint8Array(32)));
+  const put = await op('PUT', { version: 0, data: fresh });
+  if (put.status === 200) return fresh;
+  if (put.status === 409) return put.body.data;
+  throw new Error('could not set up the sign-in key');
 }
 
 // ---------- Keys from AUTH_SECRET ----------
