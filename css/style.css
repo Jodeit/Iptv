@@ -2020,3 +2020,10 @@ html.theme-dark .tvh-hero-ph { height: clamp(260px, 46vh, 520px); }
 @media (max-height: 600px) { html.theme-dark .tvh-hero-ph { height: clamp(200px, 50vh, 300px); } }
 @media (max-width: 700px) { .tvh-hero-ph { height: 300px; } }
 html.tv:not(.tv-web) .tvh-hero-ph { margin-top: 14px; }
+/* TV banner (0.40.2): everything fits inside it, label first. A title logo is kept short and the plot to two lines;
+   if space still runs out, the plot gives way, never the label at the top. */
+html.tv:not(.tv-web) .tvh-hero .hero-info { top: 18px; bottom: 20px; justify-content: flex-end; gap: 7px; overflow: hidden; }
+html.tv:not(.tv-web) .tvh-hero .hero-info > * { flex: none; }
+html.tv:not(.tv-web) .tvh-hero .hero-plot { flex: 0 1 auto; min-height: 0; -webkit-line-clamp: 2; font-size: 14px; }
+html.tv:not(.tv-web) .tvh-hero .hero-logo { max-height: 64px; max-width: 80%; }
+html.tv:not(.tv-web) .tvh-hero .hero-title { font-size: 30px; }
