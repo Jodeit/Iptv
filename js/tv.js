@@ -1041,7 +1041,10 @@ function initTV() {
     });
     shown += next.length;
   }
-  let holdFired = false, rowPressed = false, zapPressed = false, zapHeld = false;
+  let holdFired = false, rowPressed = false, zapPressed = false, zapHeld = false, holdTimer = 0;
+  // A held OK counts after 0.55 s even when the remote sends no repeats (Android TV's WebView often sends none for the
+  // centre button): the release clears the timer, so a tap never gets there.
+  const armHold = (fn) => { clearTimeout(holdTimer); holdTimer = setTimeout(fn, 550); };
 
   // The highlighted channel in full: name, group, what's on and what's next. Long provider names are cut off
   // in the list, so this is where you can always tell two similar channels apart.
@@ -2424,7 +2427,7 @@ function initTV() {
       renderVodList();
     } else {
       bodyEl.className = 'tvh-body vod grid posters';
-      bodyEl.innerHTML = vodSkeleton();
+      bodyEl.innerHTML = `${heroWanted() && heroCache[vodKind]?.slides.length !== 0 ? '<div class="tvh-hero-ph"></div>' : ''}${vodSkeleton()}`;
     }
   }
   // A folder finished loading (or all of them did). Update the left panel and the grid without taking the cursor away.
@@ -2472,11 +2475,14 @@ function initTV() {
   function mountHero() {
     if (!heroWanted() || !bodyEl.querySelector('.tvh-row:not(.skel)')) return;
     const kind = vodKind, idx = vodIndex[kind], items = idx?.items || [];
-    const have = heroCache[kind];
-    if (have?.slides.length && !bodyEl.querySelector('.tvh-hero')) bodyEl.prepend(heroEl(have.slides));
+    const have = heroCache[kind], ph = () => bodyEl.querySelector('.tvh-hero-ph');
+    if (have?.slides.length && !bodyEl.querySelector('.tvh-hero')) { const h = heroEl(have.slides); if (ph()) ph().replaceWith(h); else bodyEl.prepend(h); }
     // Look up again once the whole catalog is in (more titles to match), not on every folder while it loads
     const stale = !have || (idx?.state === 'done' && have.n !== items.length);
-    if (!stale || heroLoading === kind || !items.length) return;
+    if (!stale || !items.length) { if (!have?.slides.length) ph()?.remove(); return; }
+    // Hold the banner's place while its titles are looked up, so the posters don't jump down when it arrives
+    if (!bodyEl.querySelector('.tvh-hero') && !ph()) bodyEl.prepend(el('div', 'tvh-hero-ph'));
+    if (heroLoading === kind) return;
     heroLoading = kind;
     const n = items.length;
     (heroTrending() ? T().vod.trending(kind, items).catch(() => null) : Promise.resolve(null)).then((found) => {
@@ -2484,10 +2490,10 @@ function initTV() {
       heroCache[kind] = { n, slides: slides || [] };
       if (tab !== 'vod' || vodKind !== kind || !heroWanted()) return;
       const old = bodyEl.querySelector('.tvh-hero');
-      if (!slides?.length) { old?.remove(); return; }
+      if (!slides?.length) { old?.remove(); ph()?.remove(); return; }
       const keep = old && old === document.activeElement ? +old.dataset.i : -1;
       const fresh = heroEl(slides, Math.max(0, keep));
-      if (old) old.replaceWith(fresh); else if (bodyEl.querySelector('.tvh-row:not(.skel)')) bodyEl.prepend(fresh);
+      if (old) old.replaceWith(fresh); else if (ph()) ph().replaceWith(fresh); else if (bodyEl.querySelector('.tvh-row:not(.skel)')) bodyEl.prepend(fresh);
       if (keep >= 0) fresh.focus({ preventScroll: true });
     }).catch((err) => trace.note?.('Trending banner failed', { error: err.message })).finally(() => { if (heroLoading === kind) heroLoading = ''; });
   }
@@ -2568,7 +2574,7 @@ function initTV() {
     shown = 0;
     if (!listCache.length) {
       const loading = vodIndex[vodKind]?.state === 'loading';
-      bodyEl.innerHTML = loading ? vodSkeleton() : `<p class="tvh-empty">${vodItems.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`;
+      bodyEl.innerHTML = loading ? `${heroWanted() && heroCache[vodKind]?.slides.length !== 0 ? '<div class="tvh-hero-ph"></div>' : ''}${vodSkeleton()}` : `<p class="tvh-empty">${vodItems.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`;
       return;
     }
     addRows();
@@ -2721,6 +2727,8 @@ function initTV() {
       info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z', warn: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
       guide: 'M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z',
       eps: 'M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h9v2H3v-2zm12 0 6 3.5-6 3.5v-7z',
+      star: 'M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.6-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z',
+      starOn: 'M12 17.3 18.2 21l-1.6-7.1L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21z',
     };
     const btn = (k, icon, label, extra = '', disabled = false) => `<button class="tvc-btn" data-k="${k}"${disabled ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[icon]}"/></svg><span>${esc(label)}</span>${extra ? `<small>${esc(extra)}</small>` : ''}</button>`;
     const r = seekRange(), canSeek = !live || (r && r[1] - r[0] > 12);
@@ -2780,9 +2788,14 @@ function initTV() {
         ${c.kind === 'episode' && c.seriesId ? btn('eps', 'eps', 'Episodes', `S${pad2(c.season)}E${pad2(c.episode)}`) : ''}
         ${btn('info', silent ? 'warn' : 'info', 'Info', silent ? 'no sound' : '')}
         ${live ? btn('guide', 'guide', 'Guide') : ''}
+        ${live ? btn('fav', T().isFav(c.id) ? 'starOn' : 'star', T().isFav(c.id) ? 'Favorite' : 'Favorite', T().isFav(c.id) ? '★ on' : '') : ''}
       </div></div>`;
     const q = (s) => controls.querySelector(s);
     q('[data-k="primary"]').onclick = () => { T().togglePlay(); paintControls(); controls.querySelector('[data-k="primary"]')?.focus(); };
+    q('[data-k="fav"]')?.addEventListener('click', () => {
+      T().toggleFav(c); T().toast(T().isFav(c.id) ? `★ ${c.clean || cleanName(c.name)} added to favorites` : 'Removed from favorites');
+      paintControls(); controls.querySelector('[data-k="fav"]')?.focus();
+    });
     q('[data-k="back"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.max(rg && live ? rg[0] : 0, x.currentTime - 10); paintControlsBar(); };
     q('[data-k="fwd"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.min(rg ? rg[1] : x.duration || x.currentTime + 10, x.currentTime + 10); paintControlsBar(); };
     q('[data-k="audio"]').onclick = () => { controlsMenu = 'audio'; paintControls(); controls.querySelector('.tvc-opt.on, .tvc-opt')?.focus(); };
@@ -2909,7 +2922,7 @@ function initTV() {
         <div class="tvd-badges">${badges}</div>
         <p class="tvd-plot">${esc(plot)}</p>
         ${series ? '' : `<div class="tvd-people">${people}</div>`}
-        <div class="tvd-actions">${actions}<button class="btn ghost" data-k="fav">${fav ? '★ Favorite' : '☆ Favorite'}</button></div>
+        <div class="tvd-actions">${actions}<button class="btn ghost" data-k="fav">${fav ? '★ Favorite' : '☆ Favorite'}</button>${inContinue(item) ? '<button class="btn ghost" data-k="forget" aria-label="Remove from Continue watching">✕ Remove</button>' : ''}</div>
         ${lower}
       </div></div>`;
     const img = detail.querySelector('.tvd-poster img');
@@ -2921,6 +2934,12 @@ function initTV() {
     };
     q('[data-k="restart"]')?.addEventListener('click', () => playFromDetail(item, 0));
     q('[data-k="fav"]').onclick = () => { T().toggleFav(item); paintDetail(); };
+    q('[data-k="forget"]')?.addEventListener('click', () => {
+      const undo = T().vod.forget(item);
+      lastForget = { key: `row:${item.id}`, undo, at: Date.now() };
+      T().toast('Removed from Continue watching');
+      paintDetail(); q('[data-k="fav"]')?.focus();
+    });
     for (const b of detail.querySelectorAll('.tvd-season')) b.onclick = () => { dSeason = +b.dataset.s; paintDetail(); detail.querySelector(`[data-k="s${dSeason}"]`)?.focus(); };
     for (const b of detail.querySelectorAll('.tvd-ep')) {
       b.onclick = () => { const ep = eps[+b.dataset.e], p = T().vod.progress(ep); playFromDetail(ep, p && p.t > 30 && p.t < p.d - 60 ? p.t : 0); };
@@ -3344,17 +3363,21 @@ function initTV() {
         if (s === 'home' && t?.matches?.('.dash-tile[data-go="resume"]')) {
           // Press resumes, hold takes it off Continue watching
           e.preventDefault(); e.stopImmediatePropagation();
-          if (e.repeat) { if (!holdFired && rowPressed) { holdFired = true; forgetResumeTile(t); } return; }
+          const hold = () => { if (!holdFired && rowPressed) { holdFired = true; forgetResumeTile(t); } };
+          if (e.repeat) { hold(); return; }
           holdFired = false;
           rowPressed = true;
+          armHold(hold);
           return;
         }
         if (s === 'home' && t?.classList.contains('tvh-row')) {
           // Press plays, hold favorites.
           e.preventDefault(); e.stopImmediatePropagation();
-          if (e.repeat) { if (!holdFired && rowPressed) { holdFired = true; toggleFavRow(t); } return; }
+          const hold = () => { if (!holdFired && rowPressed && document.activeElement === t) { holdFired = true; toggleFavRow(t); } };
+          if (e.repeat) { hold(); return; }
           holdFired = false;
           rowPressed = true; // the release that follows this press plays the row
+          armHold(hold);
           return;
         }
         // OK on the picture window in the guide: full screen
@@ -3376,8 +3399,9 @@ function initTV() {
       // OK watches on release; held, it favorites the highlighted channel instead (as in the Live list)
       if (k === 'Enter') {
         e.preventDefault(); e.stopImmediatePropagation();
-        if (!e.repeat) { zapPressed = true; zapHeld = false; return; }
-        if (zapPressed && !zapHeld) { zapHeld = true; const ch = zapList[zapI]; if (ch) { T().toggleFav(ch); T().toast(T().isFav(ch.id) ? `★ ${ch.clean || cleanName(ch.name)} added to favorites` : 'Removed from favorites'); paintZap(); paintCap(); } }
+        const zapHold = () => { if (zapPressed && !zapHeld) { zapHeld = true; const ch = zapList[zapI]; if (ch) { T().toggleFav(ch); T().toast(T().isFav(ch.id) ? `★ ${ch.clean || cleanName(ch.name)} added to favorites` : 'Removed from favorites'); paintZap(); paintCap(); } } };
+        if (!e.repeat) { zapPressed = true; zapHeld = false; armHold(zapHold); return; }
+        zapHold();
         return;
       }
     }
@@ -3420,6 +3444,7 @@ function initTV() {
   addEventListener('keyup', (e) => {
     if (e.key === heldDirection) { heldDirection = ''; heldDirectionAt = 0; }
     if (e.key !== 'Enter') return;
+    clearTimeout(holdTimer);
     if (zapPressed) { const held = zapHeld; zapPressed = false; zapHeld = false; if (!held && zapOpen()) zapPick(); return; }
     const pressed = rowPressed;
     rowPressed = false;

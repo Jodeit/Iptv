@@ -2013,3 +2013,10 @@ html.tv:not(.tv-web) .tvh-clock:not([data-upd=""])[data-upd]::after { content: '
 /* The Movies / Shows banner: room between it and the panel's top edge */
 html.tv:not(.tv-web) .tvh-hero { margin-top: 14px; }
 html.tv:not(.tv-web) .tvh-body.grid { scroll-padding-top: 14px; }
+html.tv .tvd-actions { flex-wrap: wrap; }
+/* The banner's place, held while its titles load (same size as .tvh-hero) */
+.tvh-hero-ph { grid-column: 1 / -1; height: clamp(230px, 38vh, 420px); margin: 0 0 6px; border: 3px solid transparent; border-radius: 18px; background: rgba(255,255,255,.04); }
+html.theme-dark .tvh-hero-ph { height: clamp(260px, 46vh, 520px); }
+@media (max-height: 600px) { html.theme-dark .tvh-hero-ph { height: clamp(200px, 50vh, 300px); } }
+@media (max-width: 700px) { .tvh-hero-ph { height: 300px; } }
+html.tv:not(.tv-web) .tvh-hero-ph { margin-top: 14px; }
