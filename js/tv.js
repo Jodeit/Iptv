@@ -631,7 +631,7 @@ function initTV() {
   const TUNE = window.__TV_TEST || {}; // tests shorten these
   // Paused or nothing playing, an update installs once the remote has been still for a few seconds (not mid-press):
   // the page comes back on the same tab with the same channel or film, and a paused film stays paused where it was.
-  const POLL_MS = TUNE.pollMs || 60 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
+  const POLL_MS = TUNE.pollMs || 30 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
   let castIcon = null, castHooked = false, airplayIcon = null, airplayHooked = false;
   let verEl = null, latest = null, baseline = null, updateReady = false, lastKey = Date.now();
   const stamp = async (f) => {
@@ -650,11 +650,13 @@ function initTV() {
   }
   const playing = () => { const v = T()?.video, c = O()?.state.current; return !!c && !v.paused && !v.ended; };
   function reloadForUpdate() {
-    // Never more than once in 10 minutes, in case the files look "changed" every time.
+    // Not twice in 10 minutes for the same thing, in case the files look "changed" every time (a stale cache). A
+    // newer version number is always worth it, so two releases a few minutes apart both arrive straight away.
     try {
-      const last = +sessionStorage.getItem('tvReloadAt') || 0;
-      if (Date.now() - last < 10 * 60 * 1000) return;
+      const last = +sessionStorage.getItem('tvReloadAt') || 0, target = latest && latest !== VERSION ? latest : '?';
+      if (Date.now() - last < 10 * 60 * 1000 && sessionStorage.getItem('tvReloadFor') === target) return;
       sessionStorage.setItem('tvReloadAt', String(Date.now()));
+      sessionStorage.setItem('tvReloadFor', target);
     } catch { /* no sessionStorage: reload anyway */ }
     try { if (O()?.state.current && T()?.video?.paused) sessionStorage.setItem('tvReloadPaused', '1'); } catch { /* fine */ }
     location.reload();
@@ -691,6 +693,8 @@ function initTV() {
     if (reason === 'resume' || screen() === 'setup' || (!playing() && idle)) reloadForUpdate();
   }
   setInterval(() => checkUpdate('timer'), POLL_MS);
+  // Once an update is waiting, install it within seconds of the picture stopping, not at the next check
+  setInterval(() => { if (updateReady && !playing() && Date.now() - lastKey > IDLE_MS) reloadForUpdate(); }, 4000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate('resume'); });
   addEventListener('online', () => checkUpdate('timer'));
 
@@ -1065,7 +1069,7 @@ function initTV() {
   // The folded filters show the category you're in (TV: a small pill on the top line)
   function paintFilterLabel() {
     const on = chipsEl.querySelector('.tvh-chip.on:not(.mode)');
-    chipsEl.dataset.cur = ((on?.querySelector('.nm') || on)?.textContent || 'Filters').replace(/\s+\d[\d,]*$/, '').trim();
+    chipsEl.dataset.cur = ((on?.querySelector('.nm') || on)?.textContent || 'Filters').replace(/\s+\d[\d,]*$/, '').trim().replace(/^Everything$/, 'All');
   }
   function settleDrawer() { // no sliding when a tab opens straight into it
     queueMicrotask(paintFilterLabel); // once the chips are in

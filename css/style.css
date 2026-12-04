@@ -1920,7 +1920,7 @@ html.tv:not(.tv-web) .tvh-tab { display: inline-flex; align-items: center; gap: 
 html.tv:not(.tv-web) .tvh-tab .ti { display: inline-flex; }
 html.tv:not(.tv-web) .tvh-tab .ti svg { width: 21px; height: 21px; }
 html.tv:not(.tv-web) .tvh-tab .tl { display: none; }
-html.tv:not(.tv-web) .tvh-tab.on .tl, html.tv:not(.tv-web) .tvh-tab:focus .tl { display: inline; }
+html.tv:not(.tv-web) .tvh-tab.on .tl { display: inline; }
 html.tv:not(.tv-web) .tvh-version { margin: 0 6px 0 10px; font-size: 13px; }
 
 /* TV polish (0.38.1) */
@@ -1952,13 +1952,10 @@ html.tv:not(.tv-web) .tvh-clock { display: grid; justify-items: end; line-height
 html.tv:not(.tv-web) .tvh-clock b { font-size: 19px; font-weight: 700; color: var(--ink, #fff); }
 html.tv:not(.tv-web) .tvh-clock small { font-size: 12px; color: var(--ink-3, #aaa); }
 html.tv:not(.tv-web) .tvh-panel { padding-top: 70px; }
-html.tv:not(.tv-web) .tvh-tabs { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; transition: padding .18s ease, gap .18s ease; }
+html.tv:not(.tv-web) .tvh-tabs { position: absolute; z-index: 6; top: 10px; left: 50%; margin: 0; transform: translateX(-50%) scale(.84); transform-origin: 50% 0; transition: transform .16s ease-out; will-change: transform; }
+html.tv:not(.tv-web) .tvh-tabs:focus-within { transform: translateX(-50%) scale(1); }
 html.tv:not(.tv-web).guide-mode { --gy: 70px; }
 /* Small while you're elsewhere: icons only, the open tab with its name */
-html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) { padding: 3px; gap: 2px; }
-html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) .tvh-tab { padding: 5px 10px; font-size: 14px; gap: 6px; }
-html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) .tvh-tab .ti svg { width: 17px; height: 17px; }
-html.tv:not(.tv-web) .tvh-tab, html.tv:not(.tv-web) .tvh-tab .ti svg { transition: padding .18s ease, width .18s ease, height .18s ease; }
 html.tv:not(.tv-web) .tvh-tabs { position: fixed; }
 /* Home fills the screen under the top line; narrow tiles drop their icon so the name fits */
 html.tv:not(.tv-web) .tvh-body.dash { display: flex; flex-direction: column; }
@@ -1971,7 +1968,7 @@ html.tv:not(.tv-web) .tvh-main { position: relative; }
 html.tv:not(.tv-web) .float-chips .tvh-chips { position: absolute; z-index: 7; left: 0; top: 0; bottom: 0; width: 250px; box-shadow: 0 18px 40px -10px rgba(0,0,0,.85); }
 html.tv:not(.tv-web) .tvh-chips.hidden { display: none; }
 html.tv:not(.tv-web).theme-dark .float-chips:not(.drawer) .tvh-chips { background: #161618; }
-html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips { top: -55px; bottom: auto; left: 150px; width: auto; max-width: 150px; height: 38px; padding: 0; border-radius: 999px; box-shadow: none; overflow: hidden; background: rgba(255,255,255,.08); }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips { top: -55px; bottom: auto; left: 145px; width: auto; max-width: 110px; height: 38px; padding: 0; border-radius: 999px; box-shadow: none; overflow: hidden; background: rgba(255,255,255,.08); }
 html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips > * { position: absolute; width: 0; height: 0; overflow: hidden; }
 html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::before { content: attr(data-cur); position: static; display: block; inset: auto; height: auto; padding: 0 14px 0 36px; line-height: 38px; font-size: 14px; font-weight: 600; color: var(--ink-2, #ccc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none; border-radius: 0; }
 html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::after { left: 12px; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 0; }
@@ -2003,3 +2000,10 @@ html.tv:not(.tv-web).mini-player .tvh-body.dash .dash-grid { grid-template-rows:
 /* Search before typing: popular channels, trending movies and shows, each under a small heading */
 .tvh-search-head { grid-column: 1 / -1; margin: 10px 0 -4px; font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3, #888); }
 .tvh-search-head:first-child { margin-top: 0; }
+
+/* 0.39.2: the menu grows with a transform only (smooth on the TV's GPU), and is narrow enough at full size never to
+   reach the filter pill beside the wordmark */
+html.tv:not(.tv-web) .tvh-tabs { gap: 2px; padding: 4px; }
+html.tv:not(.tv-web) .tvh-tab { padding: 6px 10px; font-size: 15px; gap: 6px; }
+html.tv:not(.tv-web) .tvh-tab .ti svg { width: 20px; height: 20px; }
+html.tv:not(.tv-web) .tvh-tab .tl { max-width: 84px; overflow: hidden; text-overflow: ellipsis; }
