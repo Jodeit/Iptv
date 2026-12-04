@@ -1942,3 +1942,60 @@ html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::after { top: 20px; width: 19px
 .sp-leaders b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sp-leaders small { grid-column: 2; margin-left: 0; font-size: 12.5px; }
 .sp-leaders { gap: 8px; }
+
+/* TV top line (0.39): wordmark top left, clock top right, the menu a floating pill in the middle that is small until
+   you go to it. Everything else starts right under it. */
+.tvh-topbar { display: none; }
+html.tv:not(.tv-web) .tvh-topbar { display: flex; position: absolute; z-index: 5; top: 0; left: 0; right: 0; height: 64px; padding: 0 40px; align-items: center; justify-content: space-between; pointer-events: none; }
+html.tv:not(.tv-web) .tvh-mark { height: 24px; width: auto; filter: drop-shadow(0 1px 4px rgba(0,0,0,.6)); }
+html.tv:not(.tv-web) .tvh-clock { display: grid; justify-items: end; line-height: 1.15; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+html.tv:not(.tv-web) .tvh-clock b { font-size: 19px; font-weight: 700; color: var(--ink, #fff); }
+html.tv:not(.tv-web) .tvh-clock small { font-size: 12px; color: var(--ink-3, #aaa); }
+html.tv:not(.tv-web) .tvh-panel { padding-top: 70px; }
+html.tv:not(.tv-web) .tvh-tabs { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); margin: 0; transition: padding .18s ease, gap .18s ease; }
+html.tv:not(.tv-web).guide-mode { --gy: 70px; }
+/* Small while you're elsewhere: icons only, the open tab with its name */
+html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) { padding: 3px; gap: 2px; }
+html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) .tvh-tab { padding: 5px 10px; font-size: 14px; gap: 6px; }
+html.tv:not(.tv-web) .tvh-tabs:not(:focus-within) .tvh-tab .ti svg { width: 17px; height: 17px; }
+html.tv:not(.tv-web) .tvh-tab, html.tv:not(.tv-web) .tvh-tab .ti svg { transition: padding .18s ease, width .18s ease, height .18s ease; }
+html.tv:not(.tv-web) .tvh-tabs { position: fixed; }
+/* Home fills the screen under the top line; narrow tiles drop their icon so the name fits */
+html.tv:not(.tv-web) .tvh-body.dash { display: flex; flex-direction: column; }
+html.tv:not(.tv-web) .tvh-body.dash .dash-grid { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
+html.tv:not(.tv-web) .dash-tile.vodt .dt-head svg, html.tv:not(.tv-web) .dash-tile.small .dt-head svg { display: none; }
+html.tv:not(.tv-web) .dash-tile .dt-head b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* TV filters (0.39): folded, they're a small pill on the top line next to the wordmark, naming the category you're
+   in, and the list gets the whole width. Opened (◀ from the list), they slide over the list instead of pushing it. */
+html.tv:not(.tv-web) .tvh-main { position: relative; }
+html.tv:not(.tv-web) .float-chips .tvh-chips { position: absolute; z-index: 7; left: 0; top: 0; bottom: 0; width: 250px; box-shadow: 0 18px 40px -10px rgba(0,0,0,.85); }
+html.tv:not(.tv-web) .tvh-chips.hidden { display: none; }
+html.tv:not(.tv-web).theme-dark .float-chips:not(.drawer) .tvh-chips { background: #161618; }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips { top: -55px; bottom: auto; left: 150px; width: auto; max-width: 150px; height: 38px; padding: 0; border-radius: 999px; box-shadow: none; overflow: hidden; background: rgba(255,255,255,.08); }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips > * { position: absolute; width: 0; height: 0; overflow: hidden; }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::before { content: attr(data-cur); position: static; display: block; inset: auto; height: auto; padding: 0 14px 0 36px; line-height: 38px; font-size: 14px; font-weight: 600; color: var(--ink-2, #ccc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none; border-radius: 0; }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::after { left: 12px; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 0; }
+html.tv:not(.tv-web) .tvh-main .tvh-body { flex: 1; position: relative; z-index: 0; }
+html.tv:not(.tv-web) .float-chips .tvh-chips { z-index: 20; }
+/* TV Home (0.39): Live, Movies and Shows share the top row equally; the bottom row is Continue watching, the guide,
+   scores and favorites */
+html.tv:not(.tv-web) .tvh-body.dash .dash-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: minmax(0, 1.3fr) minmax(0, 1fr); grid-auto-rows: 0; grid-auto-flow: row; }
+html.tv:not(.tv-web) .dash-grid .dash-tile { grid-row: auto; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.s1 { grid-column: span 1; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.s2 { grid-column: span 2; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.s3 { grid-column: span 3; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.s4 { grid-column: span 4; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.s6 { grid-column: span 6; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.big.s2 .dt-wall { display: none; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.big.s2 { flex-direction: column; justify-content: flex-end; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.vodt .dt-head b, html.tv:not(.tv-web) .dash-grid .dash-tile.big .dt-title { font-size: 26px; }
+html.tv:not(.tv-web) .dash-grid .dash-tile.vodt .dt-head svg { display: inline-block; }
+html.tv:not(.tv-web) .dash-tile.vodt .dt-posters { min-height: 0; }
+html.tv:not(.tv-web) .dash-tile.vodt .dt-posters img, html.tv:not(.tv-web) .dash-tile.vodt .dt-ghost { width: auto; height: 100%; max-height: 150px; margin: 0 -12px; }
+html.tv:not(.tv-web).mini-player .tvh-body.dash { padding-bottom: 14px; }
+html.tv:not(.tv-web).mini-player .tvh-body.dash .dash-grid { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+/* Favorite hint in the channel panel */
+.tvh-cap .cap-fav { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--ink-2, #bbb); }
+.tvh-cap .cap-fav b { font-size: 13px; font-weight: 700; color: inherit; }
+.tvh-cap .cap-fav small { font-size: 12px; font-weight: 500; color: var(--ink-3, #888); }
+.tvh-cap .cap-fav.on { color: var(--brass, #e8b64c); }

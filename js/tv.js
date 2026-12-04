@@ -59,6 +59,18 @@ function initTV() {
   const home = el('div', 'tv-home hidden');
   home.id = 'tvHome';
   home.innerHTML = '<div class="tvh-panel"><div class="tvh-tabs"></div><div class="tvh-main"><div class="tvh-chips"></div><div class="tvh-body"></div></div><div class="tvh-info hidden"></div></div>';
+  // TV: one line across the top of every tab, the wordmark in the left corner, the clock in the right, and the menu
+  // floating between them as a small pill that opens up when you go to it (mtivi-style)
+  if (!WEB) {
+    const top = el('div', 'tvh-topbar', '<img class="tvh-mark" src="img/wordmark.svg" alt="Tuner"><span class="tvh-clock"><b></b><small></small></span>');
+    home.prepend(top);
+    const tick = () => {
+      const now = new Date();
+      top.querySelector('b').textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      top.querySelector('small').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    };
+    tick(); setInterval(tick, 15000);
+  }
   const setup = el('div', 'tv-setup hidden');
   setup.id = 'tvSetup';
   setup.innerHTML = '<div class="tvs-card"><div id="tvsBody"></div><div class="tvs-actions"><button id="tvsSkip" class="btn ghost">Skip for now</button></div><div class="tvs-ver">Tuner ' + VERSION + '</div></div>';
@@ -498,7 +510,7 @@ function initTV() {
     if (!zapList.length) return false;
     zapI = (i + step + zapList.length) % zapList.length;
     zap.querySelector('.zap-head').textContent = head;
-    zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   ▶ guide';
+    zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   hold OK ★   ▶ guide';
     zap.classList.remove('hidden');
     html.classList.add('zap-open');
     paintZap();
@@ -855,6 +867,7 @@ function initTV() {
   function renderChips() {
     chipsEl.innerHTML = '';
     chipsEl.classList.toggle('hidden', tab !== 'live' && tab !== 'vod' && tab !== 'phone');
+    home.querySelector('.tvh-main').classList.toggle('float-chips', tab === 'live' || tab === 'vod'); // TV: filters float over the list
     if (tab === 'vod') { renderVodChips(); settleDrawer(); return; }
     if (tab === 'phone') { renderSettingsChips(); return; }
     if (tab !== 'live') return;
@@ -1022,7 +1035,7 @@ function initTV() {
     });
     shown += next.length;
   }
-  let holdFired = false, rowPressed = false;
+  let holdFired = false, rowPressed = false, zapPressed = false, zapHeld = false;
 
   // The highlighted channel in full: name, group, what's on and what's next. Long provider names are cut off
   // in the list, so this is where you can always tell two similar channels apart.
@@ -1048,8 +1061,14 @@ function initTV() {
   // Live, Movies and Shows keep it tucked away unless you're in it: the list gets the room, and the filters don't fold
   // up in front of you as the page opens
   function drawerWanted(t) { return (tab === 'live' || tab === 'vod') && !chipsEl.contains(t); }
-  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', drawerWanted(e.target)); });
+  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', drawerWanted(e.target)); paintFilterLabel(); });
+  // The folded filters show the category you're in (TV: a small pill on the top line)
+  function paintFilterLabel() {
+    const on = chipsEl.querySelector('.tvh-chip.on:not(.mode)');
+    chipsEl.dataset.cur = ((on?.querySelector('.nm') || on)?.textContent || 'Filters').replace(/\s+\d[\d,]*$/, '').trim();
+  }
   function settleDrawer() { // no sliding when a tab opens straight into it
+    queueMicrotask(paintFilterLabel); // once the chips are in
     const m = home.querySelector('.tvh-main'), want = drawerWanted(document.activeElement);
     if (want === m.classList.contains('drawer')) return;
     m.classList.add('drawer-still'); m.classList.toggle('drawer', want);
@@ -1227,12 +1246,34 @@ function initTV() {
       const { title } = T().vod.title(last.it);
       tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
     }
-    tile('search', 'row', `${ICONS.search}<span><b>Search</b><small>Channels, movies and shows</small></span>`);
-    const src = T().source();
-    tile('playlists', 'row', `${ICONS.list}<span><b>Playlists</b><small>${esc(src?.name || 'Add a playlist')}</small></span>`);
-    tile('settings', 'row', `${ICONS.gear}<span><b>Settings</b><small>Playback, look, profiles</small></span>`);
+    // On the TV, Search and Settings are in the menu (and playlists live in Settings), so Home keeps to what's on:
+    // Live, Movies and Shows side by side on top, then Continue watching, the guide, scores and favorites
+    if (WEB) {
+      tile('search', 'row', `${ICONS.search}<span><b>Search</b><small>Channels, movies and shows</small></span>`);
+      const src = T().source();
+      tile('playlists', 'row', `${ICONS.list}<span><b>Playlists</b><small>${esc(src?.name || 'Add a playlist')}</small></span>`);
+      tile('settings', 'row', `${ICONS.gear}<span><b>Settings</b><small>Playback, look, profiles</small></span>`);
+    } else {
+      // Widths on a 6-column grid: the top row shares it evenly, the bottom row fills it
+      const span = (k, n) => { const i = tiles.findIndex((t) => t.includes(`data-go="${k}"`)); if (i >= 0) tiles[i] = tiles[i].replace('class="dash-tile ', `class="dash-tile s${n} `); };
+      const top = ['live', 'movie', 'series'].filter((k) => tiles.some((t) => t.includes(`data-go="${k}"`)));
+      for (const k of top) span(k, 6 / top.length);
+      // With the small player in the bottom-right corner, the bottom row keeps clear of it (4 of the 6 columns),
+      // dropping favorites, then scores, if they don't fit
+      const mini = html.classList.contains('mini-player') && !!O().state.current;
+      const room = mini ? 4 : 6;
+      let bottom = ['resume', 'guide', 'scores', 'favs'].filter((k) => tiles.some((t) => t.includes(`data-go="${k}"`)));
+      const want = { resume: 2, guide: 2, scores: 1, favs: 1 };
+      for (const k of ['favs', 'scores']) if (bottom.reduce((n, x) => n + want[x], 0) > room && bottom.includes(k)) { bottom = bottom.filter((x) => x !== k); const i = tiles.findIndex((t) => t.includes(`data-go="${k}"`)); tiles.splice(i, 1); }
+      let left = room - bottom.reduce((n, k) => n + want[k], 0);
+      for (const k of ['guide', 'resume']) if (left > 0 && bottom.includes(k)) { want[k] += left; left = 0; }
+      for (const k of bottom) span(k, want[k]);
+      // Top row first, whatever order the tiles were made in
+      tiles.sort((a, b) => /dash-tile s\d (big|vodt)/.test(b) - /dash-tile s\d (big|vodt)/.test(a));
+      if (mini) tiles.push('<span class="dash-spacer s2" aria-hidden="true"></span>');
+    }
     bodyEl.className = 'tvh-body dash';
-    bodyEl.innerHTML = `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div><div class="dash-grid">${tiles.join('')}</div>`;
+    bodyEl.innerHTML = `${!WEB ? '' : `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>`}<div class="dash-grid">${tiles.join('')}</div>`;
     for (const img of bodyEl.querySelectorAll('.dash-grid img')) img.onerror = () => img.remove();
   }
   function dashGo(k) {
@@ -1777,7 +1818,10 @@ function initTV() {
     const name = c.clean || cleanName(c.name);
     const logo = c.logo ? `<img alt="" src="${esc(c.logo)}" referrerpolicy="no-referrer">` : `<i class="ch-mono">${esc(monogram(name))}</i>`;
     const tag = playingIt ? '<span class="cap-tag on">Playing</span>' : `<span class="cap-tag">${WEB && !QB ? 'Tap to watch' : 'OK to watch'}</span>`;
-    const parts = [`<div class="cap-head">${logo}<div class="cap-id"><b>${esc(name)}</b><span class="cap-sub">${tag}<small>${c.num ? `${c.num} · ` : ''}${esc(c.group || '')}</small></span></div></div>`];
+    // How to favorite, right where you look at a channel (the remote has no other way to show it)
+    const fav = T().isFav(c.id);
+    const favLine = `<div class="cap-fav${fav ? ' on' : ''}"><b>${fav ? '★ Favorite' : '☆ Favorite'}</b><small>${WEB && !QB ? (fav ? 'tap ☆ in the list to remove' : 'tap ☆ in the list') : (fav ? 'hold OK to remove' : 'hold OK on the channel')}</small></div>`;
+    const parts = [`<div class="cap-head">${logo}<div class="cap-id"><b>${esc(name)}</b><span class="cap-sub">${tag}<small>${c.num ? `${c.num} · ` : ''}${esc(c.group || '')}</small></span></div></div>`, favLine];
     if (live) {
       parts.push(`<div class="cap-now"><b>${esc(live.title)}</b><small>${esc(fmtClock(live.start))} – ${esc(fmtClock(live.stop))} · ${esc(leftText(live, now))}</small></div>`);
       parts.push(`<i class="prog on"><u style="width:${Math.round(progressOf(live, now) * 100)}%"></u></i>`);
@@ -1889,7 +1933,9 @@ function initTV() {
     const miniNow = !!stage && !!cur && !casting() && !guide && (isOpen.home() || isOpen.detail()) && !isOpen.setup();
     const was = guideOn();
     html.classList.toggle('guide-mode', guide);
+    const miniWas = html.classList.contains('mini-player');
     html.classList.toggle('mini-player', miniNow);
+    if (miniWas !== miniNow && !WEB && tab === 'dash' && isOpen.home()) renderDash(); // Home makes room for it
     mini.classList.toggle('hidden', !miniNow);
     if (!miniNow && mini.contains(document.activeElement)) document.activeElement.blur();
     if (miniNow) paintMini();
@@ -3190,7 +3236,13 @@ function initTV() {
       if (k === 'ArrowDown' || k === 'ChannelDown') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(1); return; }
       if (k === 'ArrowLeft') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
       if (k === 'ArrowRight') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
-      if (k === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) zapPick(); return; }
+      // OK watches on release; held, it favorites the highlighted channel instead (as in the Live list)
+      if (k === 'Enter') {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) { zapPressed = true; zapHeld = false; return; }
+        if (zapPressed && !zapHeld) { zapHeld = true; const ch = zapList[zapI]; if (ch) { T().toggleFav(ch); T().toast(T().isFav(ch.id) ? `★ ${ch.clean || cleanName(ch.name)} added to favorites` : 'Removed from favorites'); paintZap(); paintCap(); } }
+        return;
+      }
     }
     switch (e.key) {
       // ▲ opens the controls; ▼ browses the playing channel's list. Channel buttons still zap directly.
@@ -3231,6 +3283,7 @@ function initTV() {
   addEventListener('keyup', (e) => {
     if (e.key === heldDirection) { heldDirection = ''; heldDirectionAt = 0; }
     if (e.key !== 'Enter') return;
+    if (zapPressed) { const held = zapHeld; zapPressed = false; zapHeld = false; if (!held && zapOpen()) zapPick(); return; }
     const pressed = rowPressed;
     rowPressed = false;
     // Ignore the release of the press that opened Home: it didn't start on a row.
@@ -3253,7 +3306,8 @@ function initTV() {
     if (!ch || ch._day || ch._none) return;
     T().toggleFav(ch._real || ch);
     row.querySelector('.star').style.visibility = T().isFav(ch.id) ? 'visible' : 'hidden';
-    T().toast(T().isFav(ch.id) ? 'Added to favorites' : 'Removed from favorites');
+    T().toast(T().isFav(ch.id) ? '★ Added to favorites' : 'Removed from favorites');
+    paintCap();
     if (tab === 'vod') return;
     if (group === FAV) renderBody();
     else renderChips();
