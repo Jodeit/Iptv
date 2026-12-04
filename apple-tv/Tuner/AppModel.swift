@@ -39,6 +39,7 @@ final class AppModel: ObservableObject {
 
     private(set) var client: XtreamClient?
     private var doc: ProfileDoc?
+    var tmdbKey: String { doc?.tmdbKey ?? "" }
     private var lastPull = Date.distantPast
     private var timer: Timer?
     private var bag: Set<AnyCancellable> = []

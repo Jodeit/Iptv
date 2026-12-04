@@ -74,9 +74,7 @@ struct ChipRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 20) {
                 ForEach(chips, id: \.0) { c in
-                    Button { selected = c.0 } label: {
-                        Text(c.1).font(.callout).fontWeight(c.0 == selected ? .bold : .regular).lineLimit(1).fixedSize()
-                    }
+                    Button { selected = c.0 } label: { ChipLabel(text: c.1, selected: c.0 == selected) }
                     .buttonStyle(.bordered)
                     .tint(c.0 == selected ? .accentColor : nil)
                     .focused($focused, equals: c.0)
@@ -89,6 +87,18 @@ struct ChipRow: View {
         .focusSection()
         // Like a cable guide: landing on a chip switches the row below, no click needed
         .onChange(of: focused) { _, key in if followFocus, let key, key != selected { selected = key } }
+    }
+}
+
+// A chip's text: dark on the white focused pill (the tint made it white on white), bold when it's the selected one
+struct ChipLabel: View {
+    let text: String
+    let selected: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        Text(text).font(.callout).fontWeight(selected ? .bold : .regular).lineLimit(1).fixedSize()
+            .foregroundStyle(isFocused ? Color.black : Color.primary)
     }
 }
 

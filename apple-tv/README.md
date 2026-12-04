@@ -30,3 +30,16 @@ Run `./setup.sh` again after pulling changes that add Swift files (the project i
 - Channels: the provider's folders, and Settings (profile, playlist, unlink)
 
 Not yet: writing favourites and resume points back to the profile, plain M3U playlists.
+
+## Checking the app on the TV without the remote
+
+`TunerUITests` drives the app with the Siri Remote (XCUIRemote) on a paired Apple TV. After each press it prints
+`TUNER: <step>: focus <element> at x y w h` and saves a screenshot in the result bundle:
+
+    xcodebuild test -workspace Tuner.xcworkspace -scheme Tuner -destination 'id=<udid>' -allowProvisioningUpdates \
+      DEVELOPMENT_TEAM=<team> -derivedDataPath build -resultBundlePath build/ui.xcresult \
+      -only-testing:TunerUITests/TunerUITests/testGuideOverPicture
+    xcrun xcresulttool export attachments --path build/ui.xcresult --output-path screens/ui
+
+Tests: `testGuideOverPicture`, `testShowsGrid`, `testShowEpisodes`, `testSearchShowEpisodes` (`TUNER_SHOW=<name>`).
+A single screenshot of whatever is on the TV: `xcrun devicectl device capture screenshot --device <udid> --destination x.png`.

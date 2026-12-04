@@ -228,7 +228,7 @@ final class XtreamClient {
     }
 
     // A show's episodes, season by season, plus its plot
-    func episodes(_ show: VodItem) async throws -> (show: VodItem, episodes: [VodItem]) {
+    func episodes(_ show: VodItem, tmdbKey: String = "") async throws -> (show: VodItem, episodes: [VodItem]) {
         guard let info = try await json(url("get_series_info", ["series_id": String(show.seriesID)])) as? [String: Any] else { return (show, []) }
         var s = show
         if let si = info["info"] as? [String: Any] {
@@ -239,15 +239,30 @@ final class XtreamClient {
         let auth = "\(account.username.uriComponent)/\(account.password.uriComponent)"
         var out: [VodItem] = []
         let seasons = info["episodes"] as? [String: Any] ?? [:]
+        // The show's TMDB id, for episode names when the provider only has "S07E01"
+        let si = info["info"] as? [String: Any] ?? [:]
+        let tmdbShow = String(describing: si["tmdb"] ?? si["tmdb_id"] ?? "").filter(\.isNumber)
         for key in seasons.keys.sorted(by: { (Int($0) ?? 0) < (Int($1) ?? 0) }) {
-            for e in seasons[key] as? [[String: Any]] ?? [] {
+            let rows = seasons[key] as? [[String: Any]] ?? []
+            var names: [Int: String] = [:]
+            if !tmdbKey.isEmpty, !tmdbShow.isEmpty, let sn = Int(key) ?? rows.first.flatMap({ jsonInt($0["season"]) }),
+               rows.contains(where: { e in
+                   let ei = e["info"] as? [String: Any] ?? [:]
+                   let raw = (e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (ei["name"] as? String) ?? ""
+                   return Titles.episode(raw, show: show.name, number: 0) == "Episode 0"
+               }) {
+                names = await TMDB.episodeNames(key: tmdbKey, show: tmdbShow, season: sn)
+            }
+            for e in rows {
                 let id = jsonString(e["id"])
                 let ext = (e["container_extension"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
                 let u = "\(streamBase)/series/\(auth)/\(id).\(ext)"
                 let ei = e["info"] as? [String: Any] ?? [:]
                 let n = jsonInt(e["episode_num"]) ?? 0, season = Int(key) ?? jsonInt(e["season"]) ?? 0
-                out.append(VodItem(id: u, kind: .episode, name: Titles.episode((e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (ei["name"] as? String) ?? "",
-                                                      show: show.name, number: n),
+                var name = Titles.episode((e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (ei["name"] as? String) ?? "",
+                                          show: show.name, number: n)
+                if name == "Episode \(n)", let better = names[n] { name = better }
+                out.append(VodItem(id: u, kind: .episode, name: name,
                                    poster: imageURL(ei["movie_image"]) ?? show.poster, plot: (ei["plot"] as? String) ?? "",
                                    seriesID: show.seriesID, url: URL(string: u), seriesName: show.name, season: season, episode: n,
                                    runtime: runtime(ei["duration"]) ?? runtime(ei["duration_secs"]) ?? ""))

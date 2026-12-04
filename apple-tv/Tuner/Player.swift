@@ -268,6 +268,7 @@ struct MiniGuide: View {
         chips += app.genreCounts().map { ($0.0, $0.0) }
         return VStack(alignment: .leading, spacing: 10) {
             ChipRow(chips: chips, selected: $genre, followFocus: true)
+            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 30) { // not lazy: every card exists, so focus can go to the playing one
                     if genre == LiveView.scores {
@@ -276,6 +277,7 @@ struct MiniGuide: View {
                             Button { pick(list, i) } label: { GameTile(game: row.game, channel: row.channel, compact: true) }
                                 .buttonStyle(.card)
                                 .focused($card, equals: row.channel.id)
+                                .id(row.channel.id)
                         }
                     } else {
                         let list = items.map { $0.channel }
@@ -283,12 +285,19 @@ struct MiniGuide: View {
                             Button { pick(list, i) } label: { NowCard(item: it, compact: true) }
                                 .buttonStyle(.card)
                                 .focused($card, equals: it.channel.id)
+                                .id(it.channel.id)
                         }
                     }
                 }
                 .padding(.horizontal, 60).padding(.vertical, 30)
             }
             .focusSection()
+            // Bring the starting card fully on screen (it was opening half off the right edge)
+            .task {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if let start = startCard(board: board, items: items) { proxy.scrollTo(start, anchor: .center) }
+            }
+            }
         }
         .padding(.bottom, 40)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .center))

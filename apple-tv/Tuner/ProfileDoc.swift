@@ -27,6 +27,9 @@ struct ProfileDoc {
     }
 
     // The playlist last opened on any device
+    // The TMDB key set on the website (Settings), for episode names the provider lacks
+    var tmdbKey: String { (raw["tmdbKey"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
+
     var lastURL: String? { (raw["last"] as? [String: Any])?["url"] as? String }
 
     // Favourite ids (for Xtream live channels: the stream URL) that weren't removed afterwards

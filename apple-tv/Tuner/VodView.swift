@@ -21,31 +21,32 @@ struct VodGrid: View {
     @State private var sort = VodSort.added
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Sort first, then the genres, on one line
-            // One chip cycles the sort order; the genres follow
-            ChipRow(chips: [("sort", "Sort: \(sort.rawValue)"), ("", "All genres")] + shelf.tags.map { ($0, $0) },
-                    selected: Binding(get: { tag }, set: { k in
-                        if k == "sort" {
-                            let all = VodSort.allCases
-                            sort = all[((all.firstIndex(of: sort) ?? 0) + 1) % all.count]
-                        } else { tag = k }
-                    }))
-            if let problem = shelf.problem {
-                Text(problem).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if shelf.items.isEmpty {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                let list = shelf.items(tag: tag, sort: sort)
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(200), spacing: 32), count: 8), spacing: 36) {
-                        ForEach(list.prefix(700)) { it in
-                            NavigationLink(value: it) { Poster(item: it) }.buttonStyle(.borderless)
-                        }
+        let chips = ChipRow(chips: [("sort", "Sort: \(sort.rawValue)"), ("", "All genres")] + shelf.tags.map { ($0, $0) },
+                            selected: Binding(get: { tag }, set: { k in
+                                if k == "sort" {
+                                    let all = VodSort.allCases
+                                    sort = all[((all.firstIndex(of: sort) ?? 0) + 1) % all.count]
+                                } else { tag = k }
+                            }))
+        // One chip cycles the sort order; the genres follow. The chips scroll away with the posters (they used to stay
+        // pinned while rows slid under them, and a press down from the tabs skipped past them).
+        if let problem = shelf.problem {
+            VStack(spacing: 0) { chips; Text(problem).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
+        } else if shelf.items.isEmpty {
+            VStack(spacing: 0) { chips; ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        } else {
+            let list = shelf.items(tag: tag, sort: sort)
+            ScrollView {
+                chips
+                // 8 × 200 + 7 × 28 + 2 × 60 = 1916: fits the 1920-point screen with the chips' 60-point margin
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(200), spacing: 28), count: 8), spacing: 36) {
+                    ForEach(list.prefix(700)) { it in
+                        NavigationLink(value: it) { Poster(item: it) }.buttonStyle(.borderless)
                     }
-                    .padding(.horizontal, 50).padding(.vertical, 20)
-                    if shelf.loading { ProgressView().padding() }
                 }
+                .padding(.horizontal, 60).padding(.vertical, 20)
+                .focusSection()
+                if shelf.loading { ProgressView().padding() }
             }
         }
     }
@@ -64,9 +65,14 @@ struct Poster: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-            Text(item.title).font(.caption2).lineLimit(2).frame(width: 200, height: 56, alignment: .topLeading)
-            Text([item.year > 0 ? String(item.year) : "", item.rating > 0 ? String(format: "★ %.1f", item.rating) : ""].filter { !$0.isEmpty }.joined(separator: "  "))
-                .font(.caption2).foregroundStyle(.secondary)
+            // Title and its year / rating together in a fixed block, so a one-line title doesn't leave the rating
+            // floating halfway to the next row
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.caption2).lineLimit(2)
+                Text([item.year > 0 ? String(item.year) : "", item.rating > 0 ? String(format: "★ %.1f", item.rating) : ""].filter { !$0.isEmpty }.joined(separator: "  "))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .frame(width: 200, height: 92, alignment: .topLeading)
         }
     }
 }
@@ -164,7 +170,7 @@ struct VodDetail: View {
             item = await client.movieInfo(item)
         } else {
             do {
-                let r = try await client.episodes(item)
+                let r = try await client.episodes(item, tmdbKey: app.tmdbKey)
                 item = r.show
                 episodes = r.episodes
                 season = nextEpisode?.season ?? seasons.first ?? 0
