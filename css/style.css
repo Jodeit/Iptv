@@ -2007,3 +2007,9 @@ html.tv:not(.tv-web) .tvh-tabs { gap: 2px; padding: 4px; }
 html.tv:not(.tv-web) .tvh-tab { padding: 6px 10px; font-size: 15px; gap: 6px; }
 html.tv:not(.tv-web) .tvh-tab .ti svg { width: 20px; height: 20px; }
 html.tv:not(.tv-web) .tvh-tab .tl { max-width: 84px; overflow: hidden; text-overflow: ellipsis; }
+.dash-tile.gone .dt-resume img, .dash-tile.gone .dt-resume .prog, .dash-tile.gone .dt-resume b { opacity: .35; }
+/* An update waiting: one small line under the date, not a badge in the menu */
+html.tv:not(.tv-web) .tvh-clock:not([data-upd=""])[data-upd]::after { content: '● ' attr(data-upd); font-size: 11px; font-weight: 600; color: var(--gold, #f1c26b); }
+/* The Movies / Shows banner: room between it and the panel's top edge */
+html.tv:not(.tv-web) .tvh-hero { margin-top: 14px; }
+html.tv:not(.tv-web) .tvh-body.grid { scroll-padding-top: 14px; }

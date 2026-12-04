@@ -631,7 +631,7 @@ function initTV() {
   const TUNE = window.__TV_TEST || {}; // tests shorten these
   // Paused or nothing playing, an update installs once the remote has been still for a few seconds (not mid-press):
   // the page comes back on the same tab with the same channel or film, and a paused film stays paused where it was.
-  const POLL_MS = TUNE.pollMs || 30 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
+  const POLL_MS = TUNE.pollMs || 5 * 60 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
   let castIcon = null, castHooked = false, airplayIcon = null, airplayHooked = false;
   let verEl = null, latest = null, baseline = null, updateReady = false, lastKey = Date.now();
   const stamp = async (f) => {
@@ -647,6 +647,8 @@ function initTV() {
       verEl.textContent = updateReady ? `Update ${latest && latest !== VERSION ? `to ${latest} ` : ''}ready: press OK` : `Tuner ${VERSION}${window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : ''} ↻`;
     }
     osd.classList.toggle('update', updateReady);
+    const clock = home.querySelector('.tvh-clock');
+    if (clock) clock.dataset.upd = updateReady ? `Update${latest && latest !== VERSION ? ` ${latest}` : ''} installs when idle` : '';
   }
   const playing = () => { const v = T()?.video, c = O()?.state.current; return !!c && !v.paused && !v.ended; };
   function reloadForUpdate() {
@@ -768,7 +770,7 @@ function initTV() {
       s.onclick = () => { goTab('search'); commitView(); focusFirstInBody(); }; // no focus-to-open: passing over it must not switch the view
       tabsEl.append(s);
     }
-    tabsEl.append(ver);
+    if (WEB) tabsEl.append(ver); // the TV says it by the clock instead, so the menu pill keeps its size
     markTabs();
   }
 
@@ -1273,6 +1275,9 @@ function initTV() {
     const fav = live.find((x) => T().isFav(x.ch._real?.id));
     return (fav || live.find((x) => !x.ch._none) || live[0] || scoreData.find((x) => x.g.when === 'later' && !x.g.leaderboard))?.g || null;
   }
+  // The film you watched last and didn't finish, with its resume point
+  const resumeLast = () => contFor('movie').map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d && x.p.t < x.p.d - 60)
+    .sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
   function renderDash() {
     sports.wantAll();
     const all = liveAll(), favs = all.filter((c) => T().isFav(c.id));
@@ -1287,7 +1292,7 @@ function initTV() {
     }
     for (const kind of ['movie', 'series']) {
       if (!T().hasKind(kind)) continue;
-      const cont = (T().vod.continueList(kind) || []).filter((x) => x.logo).slice(0, 3);
+      const cont = contFor(kind).filter((x) => x.logo).slice(0, 3);
       tile(kind, `vodt ${kind}`, `<span class="dt-head">${ICONS[kind]}<b>${kind === 'movie' ? 'Movies' : 'Shows'}</b></span>
         <span class="dt-posters">${cont.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
         <small>${cont.length ? 'Pick up where you left off' : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
@@ -1305,11 +1310,10 @@ function initTV() {
       } else tile('scores', 'small', `<span class="dt-head">${ICONS.sports}<b>Scores</b></span><small>No games right now</small>`);
       tile('favs', 'small', `<span class="dt-head">${ICONS.star}<b>Favorites</b></span><small>${favs.length ? `${favs.length} channel${favs.length === 1 ? '' : 's'}` : 'No favorites yet'}</small>`);
     }
-    const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : []; // films resume in place; shows open their page from Shows
-    const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+    const last = resumeLast(); // films resume in place; shows open their page from Shows
     if (last) {
       const { title } = T().vod.title(last.it);
-      tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
+      tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left${WEB ? '' : ' · hold OK to remove'}</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
     }
     // On the TV, Search and Settings are in the menu (and playlists live in Settings), so Home keeps to what's on:
     // Live, Movies and Shows side by side on top, then Continue watching, the guide, scores and favorites
@@ -1351,8 +1355,7 @@ function initTV() {
     if (k === 'guide' || k === 'favs') { tab = 'live'; view = 'channels'; genre = ''; group = T().isFav && liveAll().some((c) => T().isFav(c.id)) ? FAV : ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
     if (k === 'scores') { goTab('sports'); focusFirstInBody(); return; }
     if (k === 'resume') {
-      const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : [];
-      const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+      const last = resumeLast();
       if (last) { closeHome(); T().vod.play(last.it, last.p.t); }
       return;
     }
@@ -2147,13 +2150,13 @@ function initTV() {
   const vodDedupe = (list) => { const seen = new Set(); return list.filter((x) => { const k = vodKey(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
   const vodIndex = {}; // kind → { sig, items, tags: Map(id → Set(label)), done, total, state }
   const vodTag = { movie: '', series: '' }; // selected genre / collection ('' = everything)
-  const vodF = { sort: 'added', rating: 0, year: '', age: 0 };
+  const vodF = { sort: 'trending', rating: 0, year: '', age: 0 }; // trending needs TMDB; without it, recently added
   // Film (MPAA) and TV (Parental Guidelines) ratings on one scale; the menu is "up to" a level, in each system's terms
   const AGE = { 'TV-Y': 1, G: 2, 'TV-Y7': 2, 'TV-Y7-FV': 2, 'TV-G': 2, PG: 3, 'TV-PG': 3, 'PG-13': 4, 'TV-14': 4, R: 5, 'TV-MA': 5, 'NC-17': 6, NR: 6 };
   const AGE_MENU = { movie: [[2, 'G'], [3, 'PG'], [4, 'PG-13'], [5, 'R']], series: [[1, 'TV-Y'], [2, 'TV-G'], [3, 'TV-PG'], [4, 'TV-14'], [5, 'TV-MA']] };
   const vodMeta = new Map(); // id → { cert } for titles whose rating has been looked up
   let ageRun = 0;
-  const SORTS = [['added', 'Recently added'], ['rt', 'Rotten Tomatoes'], ['rating', 'Top rated'], ['year', 'Newest'], ['title', 'A–Z']];
+  const SORTS = [['trending', 'Trending'], ['added', 'Recently added'], ['rt', 'Rotten Tomatoes'], ['rating', 'Top rated'], ['year', 'Newest'], ['title', 'A–Z']];
   const YEARS = [['', 'Any'], ['2020', '2020s'], ['2010', '2010s'], ['2000', '2000s'], ['1990', '1990s'], ['old', 'Before 1990']];
   const normName = (s) => String(s).toUpperCase().replace(/[\s|:\-–_]+/g, ' ').trim();
   const pretty = (s) => (s === s.toUpperCase() ? s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\bImdb\b/, 'IMDB').replace(/\bTv\b/, 'TV') : s);
@@ -2226,6 +2229,45 @@ function initTV() {
     idx.promise = Promise.all([worker(), worker(), worker()]).then(() => { idx.state = 'done'; idx.onBatch?.(true); return idx; });
     return idx;
   }
+  // Continue watching, as titles of the playlist you have now. A resume point is kept by title, but the saved title
+  // carries the old playlist's stream address; one from another playlist plays this playlist's copy (matched by
+  // name and year), and is left out if this playlist doesn't have it. Matching needs the catalog, which loads
+  // only when there is something to match.
+  function contFor(kind) {
+    if (!T().hasKind(kind)) return [];
+    const raw = T().vod.continueList(kind) || [];
+    const src = T().source()?.url || '';
+    const foreign = raw.some((it) => it.src !== src);
+    const idx = foreign || vodIndex[kind] ? loadVodIndex(kind) : null;
+    const out = [], seen = new Set();
+    for (const it of raw) {
+      const hit = (idx && catalogMatch(idx, it)) || (it.src === src ? it : null);
+      if (hit && !seen.has(hit.id)) { seen.add(hit.id); out.push(hit); }
+    }
+    if (foreign && idx.state !== 'done' && !idx.contWait) {
+      idx.contWait = true;
+      idx.promise.then(() => {
+        if (screen() !== 'home' || tab !== 'dash') return; // Movies and Shows redraw as their titles arrive anyway
+        const at = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+        renderBody(false);
+        if (at) bodyEl.querySelector(`.dash-tile[data-go="${at}"]`)?.focus({ preventScroll: true });
+      });
+    }
+    return out;
+  }
+  // The catalog's copy of a saved title: same name and year, or same name when one of them has no year
+  function catalogMatch(idx, it) {
+    const k = vodKey(it), hit = idx.byKey.get(k);
+    if (hit) return hit;
+    if (k.startsWith('id:')) return null;
+    if (idx.byTitleN !== idx.items.length) {
+      idx.byTitle = new Map();
+      for (const x of idx.items) { const t = vodKey(x).split('|')[0]; if (!idx.byTitle.has(t)) idx.byTitle.set(t, x); }
+      idx.byTitleN = idx.items.length;
+    }
+    const [t, y] = k.split('|'), x = idx.byTitle.get(t);
+    return x && (!y || !x.year || String(x.year) === y) ? x : null;
+  }
   const vodStatusText = (idx) => `Still loading titles · ${idx.done} of ${idx.total} categories`;
   const vodSkeleton = () => Array.from({ length: 12 }, () => '<button class="tvh-row movie skel" tabindex="-1"><span class="pc-img"></span><b>&nbsp;</b><small>&nbsp;</small></button>').join('');
   const vodIO = new IntersectionObserver((es) => {
@@ -2285,8 +2327,28 @@ function initTV() {
     const add = vodItems.filter((i) => !have.has(i.id) && vodPass(i));
     if (add.length) { const wasAll = shown >= listCache.length; listCache.push(...add); if (wasAll) addRows(); }
   }
+  // Trending: this week's TMDB trending titles you have, most trending first, then everything else newest first
+  const trendRank = { movie: null, series: null }; // kind → { n, map: id → place }
+  let trendLoading = '';
+  function trendRanks(kind) {
+    const idx = vodIndex[kind], items = idx?.items || [], have = trendRank[kind];
+    const stale = !have || (idx?.state === 'done' && have.n !== items.length);
+    if (stale && items.length && trendLoading !== kind && T().vod.trendingRanks && T().vod.hasMeta()) {
+      trendLoading = kind;
+      const n = items.length;
+      T().vod.trendingRanks(kind, items).catch(() => new Map()).then((map) => {
+        trendRank[kind] = { n, map };
+        // Re-order straight away unless you're already moving around the posters
+        if (tab === 'vod' && vodKind === kind && vodF.sort === 'trending' && !bodyEl.contains(document.activeElement)) renderVodList();
+      }).finally(() => { if (trendLoading === kind) trendLoading = ''; });
+    }
+    return have?.map;
+  }
   function vodSortBy() {
+    const byAdded = (a, b) => (b.added || 0) - (a.added || 0);
+    const rank = vodF.sort === 'trending' ? trendRanks(vodKind) || new Map() : null;
     return {
+      trending: (a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9) || byAdded(a, b),
       added: (a, b) => (b.added || 0) - (a.added || 0),
       rt: (a, b) => (T().vod.peek(b)?.rt ?? -1) - (T().vod.peek(a)?.rt ?? -1),
       rating: (a, b) => (b.rating || 0) - (a.rating || 0),
@@ -2300,7 +2362,7 @@ function initTV() {
     out.sort(vodSortBy());
     // Things you are part-way through come first (unless a category is picked)
     if (!vodTag[vodKind]) {
-      const cont = T().vod.continueList(vodKind).filter((x) => vodPass(x));
+      const cont = contFor(vodKind).filter((x) => vodPass(x));
       const ids = new Set(cont.map((x) => x.id));
       return vodDedupe([...cont, ...out.filter((x) => !ids.has(x.id))]);
     }
@@ -2316,8 +2378,10 @@ function initTV() {
       chipsEl.append(b);
     };
     const cycle = (list, cur) => list[(list.indexOf(cur) + 1) % list.length];
-    const si = SORTS.findIndex(([k]) => k === vodF.sort);
-    mode('sort', 'Sort', SORTS[si][1], () => { vodF.sort = SORTS[(si + 1) % SORTS.length][0]; });
+    const sorts = T().vod.hasMeta() ? SORTS : SORTS.filter(([k]) => k !== 'trending');
+    if (!sorts.some(([k]) => k === vodF.sort)) vodF.sort = sorts[0][0];
+    const si = sorts.findIndex(([k]) => k === vodF.sort);
+    mode('sort', 'Sort', sorts[si][1], () => { vodF.sort = sorts[(si + 1) % sorts.length][0]; });
     mode('rating', 'Rating', vodF.rating ? `${vodF.rating}+` : 'Any', () => { vodF.rating = cycle([0, 6, 7, 8], vodF.rating); });
     const yi = YEARS.findIndex(([k]) => k === vodF.year);
     mode('year', 'Year', YEARS[yi][1], () => { vodF.year = YEARS[(yi + 1) % YEARS.length][0]; });
@@ -3025,7 +3089,7 @@ function initTV() {
       } else if (key === 'ArrowUp') (tabsEl.querySelector('.tvh-tab.on') || tabsEl.querySelector('.tvh-tab'))?.focus();
       return true;
     }
-    const tabs = [...tabsEl.querySelectorAll('.tvh-tab'), ...(verEl ? [verEl] : [])];
+    const tabs = [...tabsEl.querySelectorAll('.tvh-tab'), ...(verEl?.isConnected ? [verEl] : [])];
     const toTabs = () => (tabsEl.querySelector('.tvh-tab.on') || tabs[0])?.focus();
     if (tabs.includes(t)) {
       const i = tabs.indexOf(t);
@@ -3277,6 +3341,14 @@ function initTV() {
       }
       if ((e.key === 'Enter' || (e.key === ' ' && document.activeElement === $('flatStage'))) && !typing) {
         const t = document.activeElement;
+        if (s === 'home' && t?.matches?.('.dash-tile[data-go="resume"]')) {
+          // Press resumes, hold takes it off Continue watching
+          e.preventDefault(); e.stopImmediatePropagation();
+          if (e.repeat) { if (!holdFired && rowPressed) { holdFired = true; forgetResumeTile(t); } return; }
+          holdFired = false;
+          rowPressed = true;
+          return;
+        }
         if (s === 'home' && t?.classList.contains('tvh-row')) {
           // Press plays, hold favorites.
           e.preventDefault(); e.stopImmediatePropagation();
@@ -3354,6 +3426,7 @@ function initTV() {
     // Ignore the release of the press that opened Home: it didn't start on a row.
     if (!pressed || screen() !== 'home') { holdFired = false; return; }
     const t = document.activeElement;
+    if (t?.matches?.('.dash-tile[data-go="resume"]') && !holdFired && !t.classList.contains('gone')) dashGo('resume');
     if (t?.classList.contains('tvh-row') && !holdFired) {
       const ch = listCache[+t.dataset.i];
       if (ch?._day) { showTomorrow = !showTomorrow; if (showTomorrow) sports.wantTomorrow(); computeNow(true); renderChips(); renderBody(false); bodyEl.querySelector('.tvh-row.daybtn')?.focus(); }
@@ -3366,9 +3439,47 @@ function initTV() {
     holdFired = false;
   }, true);
 
+  // Hold OK on a title you're part-way through takes it off Continue watching; holding it again soon after puts it back.
+  // (On any other movie or show, hold OK favorites it.)
+  let lastForget = null; // { key, undo, at }
+  const UNDO_MS = 8000;
+  const inContinue = (it) => { const p = T().vod.progress(it); return !!(p?.d && (kindOf(it) === 'series' || p.t < p.d - 60)); };
+  function forgetToggle(key, item) { // → 'removed' | 'restored' | ''
+    if (lastForget?.key === key && Date.now() - lastForget.at < UNDO_MS) {
+      lastForget.undo(); lastForget = null;
+      T().toast('Back on Continue watching');
+      return 'restored';
+    }
+    if (!inContinue(item) || !T().vod.forget) return '';
+    lastForget = { key, undo: T().vod.forget(item), at: Date.now() };
+    T().toast('Removed from Continue watching · hold OK again to undo');
+    return 'removed';
+  }
+  function forgetResumeTile(tile) {
+    if (lastForget?.key === 'tile' && Date.now() - lastForget.at < UNDO_MS) {
+      forgetToggle('tile');
+      renderBody(false);
+      bodyEl.querySelector('.dash-tile[data-go="resume"]')?.focus({ preventScroll: true });
+      return;
+    }
+    const last = resumeLast();
+    if (!last || forgetToggle('tile', last.it) !== 'removed') return;
+    // The tile stays for a moment, saying so, so a second hold can still undo it
+    tile.classList.add('gone');
+    const sm = tile.querySelector('.dt-resume small');
+    if (sm) sm.textContent = 'Removed · hold OK to undo';
+    setTimeout(() => {
+      if (tab !== 'dash' || screen() !== 'home' || lastForget?.key !== 'tile') return;
+      const was = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+      renderBody(false);
+      bodyEl.querySelector(`.dash-tile[data-go="${was === 'resume' ? 'resume' : was || ''}"]`)?.focus({ preventScroll: true });
+      if (!bodyEl.contains(document.activeElement)) bodyEl.querySelector('.dash-tile')?.focus({ preventScroll: true });
+    }, UNDO_MS);
+  }
   function toggleFavRow(row) {
     const ch = listCache[+row.dataset.i];
     if (!ch || ch._day || ch._none) return;
+    if ((tab === 'vod' || (tab === 'search' && kindOf(ch) !== 'live')) && forgetToggle(`row:${ch.id}`, ch)) { fillVod(row, ch); return; }
     T().toggleFav(ch._real || ch);
     row.querySelector('.star').style.visibility = T().isFav(ch.id) ? 'visible' : 'hidden';
     T().toast(T().isFav(ch.id) ? '★ Added to favorites' : 'Removed from favorites');

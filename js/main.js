@@ -245,7 +245,7 @@ function progressKey(item) {
   return item.id;
 }
 // (Falls back to the old per-listing entry for resume points saved before this change.)
-const getProgress = (item) => progress[progressKey(item)] || progress[item.id];
+const getProgress = (item) => { const p = progress[progressKey(item)] || progress[item.id]; return p?.gone ? null : p; }; // gone: taken off Continue watching
 let progressSavedAt = 0;
 let progressSyncedAt = 0;
 
@@ -261,10 +261,12 @@ function saveProgress(force = false) {
   const key = progressKey(ch);
   progress[key] = { t: Math.floor(video.currentTime), d: Math.floor(d), at };
   // Movies keep enough to play again from Continue watching.
-  if (kind === 'movie') progress[key].item = { id: ch.id, url: ch.url, name: ch.name, logo: ch.logo || '', kind: 'movie', year: ch.year || 0, tmdb: ch.tmdb || '' };
+  // (src: the playlist it came from, so another playlist's Continue watching can tell it needs matching by title)
+  const src = state.source?.url || '';
+  if (kind === 'movie') progress[key].item = { id: ch.id, url: ch.url, name: ch.name, logo: ch.logo || '', kind: 'movie', year: ch.year || 0, tmdb: ch.tmdb || '', src };
   // The show's own entry: which episode to continue from, and the show to open.
   if (kind === 'episode' && ch.seriesName) {
-    const show = { id: `xtream-series:${ch.seriesId}`, seriesId: ch.seriesId, name: ch.seriesName, logo: ch.seriesLogo || ch.logo || '', kind: 'series' };
+    const show = { id: `xtream-series:${ch.seriesId}`, seriesId: ch.seriesId, name: ch.seriesName, logo: ch.seriesLogo || ch.logo || '', kind: 'series', src };
     progress[progressKey(show)] = { t: progress[key].t, d: progress[key].d, at, season: ch.season, episode: ch.episode, item: show };
   }
   if (force || at - progressSyncedAt > 60000) {
@@ -278,6 +280,21 @@ function saveProgress(force = false) {
     for (const id of ids.slice(0, ids.length - 300)) delete progress[id];
   }
   store.set('progress', progress);
+}
+
+// Takes a title off Continue watching (on every device: a newer "gone" entry wins the merge). Returns an undo.
+function forgetProgress(item) {
+  const keys = [progressKey(item), item.id].filter((k, i, a) => k && progress[k] && a.indexOf(k) === i);
+  const before = Object.fromEntries(keys.map((k) => [k, progress[k]]));
+  const at = Date.now();
+  for (const k of keys) progress[k] = { ...progress[k], t: progress[k].d || 0, at, gone: true };
+  const sync = () => {
+    store.set('progress', progress);
+    const snapshot = { ...progress };
+    profiles.update((doc) => { doc.progress = mergeProgress(doc.progress, snapshot); });
+  };
+  sync();
+  return () => { const now = Date.now(); for (const k of keys) progress[k] = { ...before[k], at: now }; sync(); };
 }
 
 // Where to pick a film up again: mid-way through only (not the first half minute or the credits).
@@ -433,6 +450,15 @@ async function trendingFor(kind, items) {
   }));
 }
 
+// Movies and Shows' "Trending" order: id → place in this week's TMDB trending list (60 titles), for the titles of
+// `items` that are on it. Empty without a TMDB key.
+async function trendingRanks(kind, items) {
+  if (!similar.enabled()) return new Map();
+  const list = await similar.trending(kind === 'series' ? 'tv' : 'movie');
+  if (trendIndex.items !== items || trendIndex.n !== items.length) trendIndex = { items, n: items.length, index: indexCatalog(items) };
+  return new Map(matchTrending(list, trendIndex.index, list.length).map(({ item }, i) => [item.id, i]));
+}
+
 // Playlists without the Xtream API: categories are the groups of that kind.
 const galleryGroups = (kind) => [...new Set(state.library.filter((c) => kindOf(c) === kind).map((c) => c.group))]
   .sort((a, b) => a.localeCompare(b)).map((g) => ({ id: g, name: g }));
@@ -525,7 +551,7 @@ const gallery = new GalleryView($('gallery'), {
   progress: getProgress,
   // Part-way films (or shows, for the Shows tab), newest first.
   continueList: (kind) => Object.values(progress)
-    .filter((p) => p.item?.kind === kind && p.d && (kind === 'series' || p.t < p.d - 60))
+    .filter((p) => p.item?.kind === kind && p.d && !p.gone && (kind === 'series' || p.t < p.d - 60))
     .sort((a, b) => b.at - a.at)
     .slice(0, 20)
     .map((p) => ({ item: p.item, p })),
@@ -2478,6 +2504,7 @@ window.o3xr = {
       primary: () => { const v = settings.contentFilter.vodPrimary ?? ''; return v === 'VOD | EN*, VOD | IMDB TOP 500, SERIES | EN*' ? FILTER_DEFAULTS.vodPrimary : v; },
       continueList: (kind) => gallery.app.continueList(kind).map((x) => x.item),
       progress: (item) => getProgress(item),
+      forget: (item) => forgetProgress(item),
       title: (item) => parseTitle(item.name),
       rating: (item) => ratings.get(item),
       peek: (item) => ratings.peek(item),
@@ -2497,6 +2524,7 @@ window.o3xr = {
       metaReady: () => localMetaReady,
       hasMeta: () => !!profiles.doc.tmdbKey,
       trending: (kind, items) => trendingFor(kind, items),
+      trendingRanks: (kind, items) => trendingRanks(kind, items),
       // A title's page: details for a film, the episode list for a show
       details: (item) => (kindOf(item) === 'series'
         ? (state.xlib ? state.xlib.seriesEpisodes(item) : Promise.resolve([]))
