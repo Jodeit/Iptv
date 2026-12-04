@@ -106,7 +106,7 @@ struct VLCSurface: UIViewRepresentable {
 // Live: up / down change channel, a click opens the guide (browse and switch while it keeps playing), left / right
 // show what's on. Films: left / right skip 10 s back / 30 s on. Play/pause pauses; Menu closes the guide, then leaves.
 struct PlayerView: View {
-    enum Focus: Hashable { case video, guide }
+    enum Focus: Hashable { case video }
 
     @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -125,34 +125,37 @@ struct PlayerView: View {
             Color.black
             VLCSurface(controller: vlc)
             status
+            // The picture's own focus target: takes the remote while the guide is closed. With the guide open it steps
+            // aside so clicks and swipes reach the guide's buttons.
+            Color.clear
+                .contentShape(Rectangle())
+                .focusable(!guideOpen)
+                .focused($focus, equals: .video)
+                .onTapGesture { if case .live = item { openGuide() } else { vlc.togglePause(); showInfo() } }
+                .onMoveCommand { dir in
+                    guard !guideOpen else { return }
+                    switch (item, dir) {
+                    case (.live, .up): zap(-1)
+                    case (.live, .down): zap(1)
+                    case (.vod, .left): vlc.seek(by: -10); showInfo()
+                    case (.vod, .right): vlc.seek(by: 30); showInfo()
+                    default: showInfo()
+                    }
+                }
             if guideOpen {
                 MiniGuide(genre: $guideGenre, current: currentChannel) { list, i in
                     item = .live(list, i)
                     play()
                 }
-                .focused($focus, equals: .guide)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if infoVisible {
-                info
+                info.allowsHitTesting(false)
             }
         }
         .ignoresSafeArea()
-        .focusable(!guideOpen)
-        .focused($focus, equals: .video)
-        .onTapGesture { if case .live = item { openGuide() } else { vlc.togglePause(); showInfo() } }
-        .onMoveCommand { dir in
-            guard !guideOpen else { return }
-            switch (item, dir) {
-            case (.live, .up): zap(-1)
-            case (.live, .down): zap(1)
-            case (.vod, .left): vlc.seek(by: -10); showInfo()
-            case (.vod, .right): vlc.seek(by: 30); showInfo()
-            default: showInfo()
-            }
-        }
         .onPlayPauseCommand { vlc.togglePause(); showInfo() }
         .onExitCommand {
-            if guideOpen { withAnimation { guideOpen = false }; focus = .video }
+            if guideOpen { closeGuide() }
             else if infoVisible, case .live = item { infoVisible = false }
             else { dismiss() }
         }
@@ -216,7 +219,12 @@ struct PlayerView: View {
     private func openGuide() {
         withAnimation { guideOpen = true }
         infoVisible = false
-        focus = .guide
+    }
+
+    private func closeGuide() {
+        withAnimation { guideOpen = false }
+        focus = .video
+        showInfo()
     }
 
     private func showInfo() {
@@ -235,6 +243,7 @@ struct MiniGuide: View {
     @Binding var genre: String
     let current: Channel?
     let pick: ([Channel], Int) -> Void
+    @FocusState private var card: String?
 
     var body: some View {
         let board = app.scoreboard()
@@ -254,12 +263,14 @@ struct MiniGuide: View {
                         ForEach(Array(board.enumerated()), id: \.element.id) { i, row in
                             Button { pick(list, i) } label: { GameTile(game: row.game, channel: row.channel, compact: true) }
                                 .buttonStyle(.card)
+                                .focused($card, equals: row.channel.id)
                         }
                     } else {
                         let list = items.map { $0.channel }
                         ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
                             Button { pick(list, i) } label: { NowCard(item: it, compact: true) }
                                 .buttonStyle(.card)
+                                .focused($card, equals: it.channel.id)
                         }
                     }
                 }
@@ -269,6 +280,11 @@ struct MiniGuide: View {
         }
         .padding(.bottom, 40)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .center))
+        .onAppear {
+            // Start on the channel that's playing, else the first card
+            let ids = genre == LiveView.scores ? board.map { $0.channel.id } : items.map { $0.channel.id }
+            card = current.flatMap { c in ids.first { $0 == c.id } } ?? ids.first
+        }
     }
 }
 

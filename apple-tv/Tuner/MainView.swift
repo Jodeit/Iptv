@@ -46,15 +46,16 @@ struct ChipRow: View {
             LazyHStack(spacing: 20) {
                 ForEach(chips, id: \.0) { c in
                     Button { selected = c.0 } label: {
-                        Text(c.1).font(.callout).fontWeight(c.0 == selected ? .bold : .regular)
+                        Text(c.1).font(.callout).fontWeight(c.0 == selected ? .bold : .regular).lineLimit(1).fixedSize()
                     }
                     .buttonStyle(.bordered)
                     .tint(c.0 == selected ? .accentColor : nil)
                 }
             }
             .padding(.horizontal, 60)
-            .padding(.vertical, 20)
+            .padding(.vertical, 12)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .focusSection()
     }
 }
@@ -109,13 +110,13 @@ struct NowList: View {
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 520), spacing: 40)], spacing: 40) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
                     ForEach(items) { it in
                         Button { play(it.channel, items.map(\.channel)) } label: { NowCard(item: it) }
                             .buttonStyle(.card)
                     }
                 }
-                .padding(.horizontal, 60).padding(.vertical, 30)
+                .padding(.horizontal, 60).padding(.vertical, 20)
             }
         }
     }
@@ -143,8 +144,8 @@ struct NowCard: View {
             }
             ProgressView(value: item.now.progress)
         }
-        .padding(24)
-        .frame(width: compact ? 420 : nil, height: compact ? 210 : 230, alignment: .topLeading)
+        .padding(20)
+        .frame(width: compact ? 400 : nil, height: compact ? 190 : 190, alignment: .topLeading)
     }
 }
 
@@ -154,7 +155,7 @@ struct ScoreGrid: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 520), spacing: 40)], spacing: 40) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
                 ForEach(board) { row in
                     Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
                         .buttonStyle(.card)
@@ -188,8 +189,8 @@ struct GameTile: View {
                 Text(channel.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
         }
-        .padding(24)
-        .frame(width: compact ? 420 : nil, height: compact ? 210 : 230, alignment: .topLeading)
+        .padding(20)
+        .frame(width: compact ? 400 : nil, height: compact ? 190 : 190, alignment: .topLeading)
     }
 
     private func lead(_ a: Team, _ b: Team) -> Bool {

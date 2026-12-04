@@ -9,6 +9,7 @@ struct VodView: View {
         NavigationStack {
             VodGrid(shelf: app.shelf(kind))
                 .task { app.startShelf(kind) }
+                .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: VodItem.self) { VodDetail(item: $0) }
         }
     }
@@ -21,13 +22,11 @@ struct VodGrid: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                ChipRow(chips: [("", "All")] + shelf.tags.map { ($0, $0) }, selected: $tag)
-                Menu {
-                    Picker("Sort", selection: $sort) { ForEach(VodSort.allCases) { Text($0.rawValue).tag($0) } }
-                } label: { Label(sort.rawValue, systemImage: "arrow.up.arrow.down") }
-                    .padding(.trailing, 60)
-            }
+            // Sort first, then the genres, on one line
+            ChipRow(chips: VodSort.allCases.map { ("sort:" + $0.rawValue, ($0 == sort ? "↕ " : "") + $0.rawValue) } + [("", "All genres")] + shelf.tags.map { ($0, $0) },
+                    selected: Binding(get: { tag }, set: { k in
+                        if k.hasPrefix("sort:"), let s = VodSort(rawValue: String(k.dropFirst(5))) { sort = s } else { tag = k }
+                    }))
             if let problem = shelf.problem {
                 Text(problem).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if shelf.items.isEmpty {
@@ -35,12 +34,12 @@ struct VodGrid: View {
             } else {
                 let list = shelf.items(tag: tag, sort: sort)
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 40)], spacing: 50) {
-                        ForEach(list.prefix(600)) { it in
-                            NavigationLink(value: it) { Poster(item: it) }.buttonStyle(.card)
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(220), spacing: 36), count: 7), spacing: 44) {
+                        ForEach(list.prefix(700)) { it in
+                            NavigationLink(value: it) { Poster(item: it) }.buttonStyle(.borderless)
                         }
                     }
-                    .padding(.horizontal, 60).padding(.vertical, 30)
+                    .padding(.horizontal, 50).padding(.vertical, 20)
                     if shelf.loading { ProgressView().padding() }
                 }
             }
@@ -51,19 +50,15 @@ struct VodGrid: View {
 struct Poster: View {
     let item: VodItem
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             AsyncImage(url: item.poster) { $0.resizable().scaledToFill() } placeholder: {
                 ZStack { Color.gray.opacity(0.25); Text(item.title).font(.caption).multilineTextAlignment(.center).padding() }
             }
-            .frame(width: 250, height: 375)
-            .clipped()
-            HStack {
-                Text(item.title).font(.caption2).lineLimit(1)
-                Spacer()
-                if item.rating > 0 { Text(String(format: "★ %.1f", item.rating)).font(.caption2).foregroundStyle(.secondary) }
-            }
-            .padding(10)
-            .frame(width: 250)
+            .frame(width: 220, height: 330)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(item.title).font(.caption2).lineLimit(2).frame(width: 220, alignment: .leading)
+            Text([item.year > 0 ? String(item.year) : "", item.rating > 0 ? String(format: "★ %.1f", item.rating) : ""].filter { !$0.isEmpty }.joined(separator: "  "))
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }
