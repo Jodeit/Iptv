@@ -436,7 +436,7 @@ pop-out player are hidden there; setup and settings happen on the phone and sync
   profile. **Advanced settings** opens the full settings workspace on the TV. The selected wall colour also fills the
   video letterbox, while stronger panel and guide-window shadows make the glass sections stand out. The TV uses it
   for the startup splash too. Screens render colours cooler than they look to the eye, so pick warmer than the wall seems.
-- **Load screen:** the Tuner fish cut from oak (grain, soft shadow) on the same plaster, in `img/tuna.svg`, inlined
+- **Load screen:** the Tuner fish cut from oak (grain, soft shadow) on the same plaster, with the TUNER wordmark (Archivo Black capitals cut with wavy tuna-flesh stripes, stored as outlines; `scripts/wordmark.py` regenerates them), in `img/tuna.svg`, inlined
   in the stylesheet so it is there on the first frame; the Android app shows the same fish on cream (no black
   flash) the moment it starts, which needs the newer APK.
 - **Setup:** a TV with no playlist shows a setup screen; link it from your phone (see Profiles above).
