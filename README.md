@@ -63,6 +63,21 @@ Anywhere else in Home (Movies, Shows, Settings, Search, or Live on a phone) and 
 becomes a **mini player** in a corner: pause, mute, move (drag it, or tap for the next corner), full screen and close
 (stops playback). With a remote, ▶ past the right edge of the screen reaches its buttons.
 
+## Home, Sports and Spotlight
+
+**Home** is one screen of tiles: Live TV (with a wall of your channels, or "Back to" the one playing), what's on your
+favorites, a live score, Movies and Shows, Continue watching, Search, Playlists and Settings. It opens by default.
+
+**Sports** lists today's games from ESPN's public scoreboards by league (and "Live now"). The game page shows the score,
+period and situation ("3rd & 7"), points by period, top performers, the line, the venue, and which of **your** channels
+carry it. OK on a game plays it on the best one.
+
+On **Movies** and **Shows** the **Spotlight** banner steps through this week's trending titles you have (with a TMDB
+key), or the newest ones with art (without), with a strip of what's next.
+
+The default look is **Black** (Settings → Look has Charcoal and the plaster colours). While watching, ▼ opens the
+channel list over the picture and the now/next bar shows what's on and the next three programmes.
+
 ## Phones and tablets
 
 On iPhone, iPad and Android phones and tablets without WebXR, the app uses a **flat player**: the video itself with
