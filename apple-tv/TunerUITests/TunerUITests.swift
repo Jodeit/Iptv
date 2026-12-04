@@ -28,9 +28,13 @@ final class TunerUITests: XCTestCase {
         return "\(el.elementType.rawValue) “\(label.prefix(60))” at x \(Int(f.minX)) y \(Int(f.minY)) w \(Int(f.width)) h \(Int(f.height))"
     }
 
+    // Finding the focused element walks the whole on-screen tree, which takes seconds on the long lists, so the
+    // trail is opt-in: TEST_RUNNER_TUNER_FOCUS=1 xcodebuild test ... Screenshots are always taken.
+    private let trail = ProcessInfo.processInfo.environment["TUNER_FOCUS"] == "1"
+
     private func note(_ name: String) {
         step += 1
-        let line = String(format: "%02d %@: focus %@", step, name, focused())
+        let line = String(format: "%02d %@: focus %@", step, name, trail ? focused() : "(off)")
         print("TUNER: \(line)")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = String(format: "%02d-%@", step, name)
