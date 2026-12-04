@@ -55,7 +55,7 @@ async function fetchFollow(url, headers) {
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'range, content-type',
+  'access-control-allow-headers': 'range, content-type, authorization',
   'access-control-allow-methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'access-control-expose-headers': 'content-length, content-range, content-type, x-final-url, x-proxy-kind, x-proxy-upstream, x-proxy-error',
   'x-proxy-kind': 'cloudflare',
@@ -130,9 +130,9 @@ export default {
       let body = null;
       if (request.method === 'POST' || request.method === 'PUT') { try { body = await request.json(); } catch { body = null; } }
       const res = await handleProfileApi(
-        { method: request.method, path: pathname, body, ip: request.headers.get('cf-connecting-ip') },
+        { method: request.method, path: pathname, body, ip: request.headers.get('cf-connecting-ip'), authorization: request.headers.get('authorization') },
         kvStore(env.PROFILES),
-        { profileHandler: profileHandler(env) },
+        { profileHandler: profileHandler(env), auth: { googleClientId: env.GOOGLE_CLIENT_ID, secret: env.AUTH_SECRET, allowedEmails: env.ALLOWED_EMAILS } },
       );
       return res.status === 204
         ? new Response(null, { status: 204, headers: CORS })

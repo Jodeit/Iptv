@@ -172,8 +172,9 @@ async function decrypt(key, data) {
 export class Profiles {
   // apiBase(): absolute URL of the API root ("…/api/"). onDoc(doc, reason): the active document
   // was replaced, reason 'switch' (another profile) or 'merge' (changes from another device). onStatus(): sync status or profile list changed.
-  constructor({ apiBase, onDoc, onStatus, onLog, migrate }) {
+  constructor({ apiBase, onDoc, onStatus, onLog, onList, migrate }) {
     this.apiBase = apiBase;
+    this.onList = onList;
     this.onDoc = onDoc;
     this.onStatus = onStatus;
     this.onLog = onLog;
@@ -202,7 +203,11 @@ export class Profiles {
 
   // ---------- Local state ----------
   list() { return read('profiles', []); }
-  saveList(list) { write('profiles', list); }
+  saveList(list) {
+    const before = this.list().map((p) => p.id).join();
+    write('profiles', list);
+    if (list.map((p) => p.id).join() !== before) this.onList?.(); // a profile was added or removed
+  }
   active() { const id = read('activeProfile', null); return this.list().find((p) => p.id === id) || null; }
   docKey(id = read('activeProfile', null)) { return `doc@${id ? id.slice(0, 16) : 'local'}`; }
   saveLocal() { write(this.docKey(), this.doc); }
@@ -389,8 +394,9 @@ export class Profiles {
     return this.join(r.data.token, r.data.name);
   }
 
-  // Adopt a profile given its secret token (from a pairing code or a phone linking this TV).
-  async join(token, name) {
+  // Adopt a profile given its secret token (from a pairing code, a phone linking this TV, or the account).
+  // activate: false adds it to this device without switching to it.
+  async join(token, name, { activate = true } = {}) {
     const { id, key } = await deriveKeys(token);
     this.keys.set(token, { id, key });
     const got = await this.api(`profile/${id}`);
@@ -399,7 +405,8 @@ export class Profiles {
     const others = this.list().filter((p) => p.id !== id);
     this.saveList([...others, { id, name: doc.name || name || 'Profile', token, version: got.data.version }]);
     write(`doc@${id.slice(0, 16)}`, doc);
-    this.switchTo(id);
+    if (activate) this.switchTo(id);
+    else this.onStatus?.();
     return name;
   }
 

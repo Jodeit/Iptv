@@ -43,7 +43,7 @@ const MIME = {
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'range, content-type',
+  'access-control-allow-headers': 'range, content-type, authorization',
   'access-control-allow-methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'access-control-expose-headers': 'content-length, content-range, content-type, x-final-url, x-proxy-kind, x-proxy-upstream, x-proxy-error',
   'x-proxy-kind': 'server',
@@ -166,13 +166,15 @@ async function api(req, res, pathname) {
   if (SYNC_URL) {
     const up = await fetch(new URL(pathname, SYNC_URL), {
       method: req.method,
-      headers: body ? { 'content-type': 'application/json' } : {},
+      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     res.writeHead(up.status, { ...CORS, 'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
     return res.end(Buffer.from(await up.arrayBuffer()));
   }
-  const out = await handleProfileApi({ method: req.method, path: pathname, body, ip: req.socket.remoteAddress }, fileStore);
+  // Sign-in: same variables as the Worker (GOOGLE_CLIENT_ID, AUTH_SECRET, optional ALLOWED_EMAILS)
+  const auth = { googleClientId: process.env.GOOGLE_CLIENT_ID, secret: process.env.AUTH_SECRET, allowedEmails: process.env.ALLOWED_EMAILS };
+  const out = await handleProfileApi({ method: req.method, path: pathname, body, ip: req.socket.remoteAddress, authorization: req.headers.authorization }, fileStore, { auth });
   if (out.status === 204) { res.writeHead(204, CORS); return res.end(); }
   res.writeHead(out.status, { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(out.body));

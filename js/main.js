@@ -10,6 +10,7 @@ import { cacheGet, cachePut, cacheDelete } from './cache.js';
 import { FILTER_DEFAULTS, makeFilter, kindOf } from './filter.js';
 import { annotate, localFilter, dedupe, DEFAULT_MARKET } from './normalize.js';
 import { VERSION } from './version.js';
+import { Account } from './account.js';
 import { Profiles, emptyDoc, canSync, capMeta, mergeProgress, metaRecordFresh, metaPopularityFresh } from './profiles.js';
 import { Guide } from './epg.js';
 import { Ratings, parseTitle } from './ratings.js';
@@ -189,9 +190,11 @@ function legacyDoc() {
 
 // Resume points; declared before profiles so a profile update can merge into it at any time.
 const progress = store.get('progress', {});
+let account = null; // sign-in (js/account.js), set up below
 const profiles = new Profiles({
   apiBase,
   migrate: legacyDoc,
+  onList: () => account?.localChanged(),
   onDoc: (doc, reason) => applyDoc(doc, reason),
   onStatus: () => renderProfiles(),
   onLog: (kind, message, extra, options) => logEvent(kind, message, extra, options),
@@ -2038,6 +2041,30 @@ function renderProfiles() {
   }
 }
 
+// ---------- Account (sign in with Google) ----------
+account = new Account({
+  apiBase,
+  profiles,
+  onChange: () => renderAccount(),
+  onError: (msg) => toast(msg, true),
+  onLog: (kind, message, extra) => logEvent(kind, message, extra, { dedupe: false }),
+});
+
+function renderAccount() {
+  $('acctBox').classList.toggle('hidden', !account.available && !account.signedIn);
+  $('acctOut').classList.toggle('hidden', account.signedIn);
+  $('acctIn').classList.toggle('hidden', !account.signedIn);
+  const info = account.info;
+  $('acctWho').textContent = account.signedIn ? `Signed in as ${info?.email || info?.name || 'your Google account'}` : '';
+  if (!account.signedIn && !$('acctGoogle').childElementCount) account.renderButton($('acctGoogle'));
+}
+$('acctSignOut').onclick = () => {
+  account.signOut();
+  $('acctGoogle').innerHTML = '';
+  renderAccount();
+  toast('Signed out. Your profiles stay on this device.');
+};
+
 async function checkSyncAvailable() {
   const why = await profiles.available();
   $('pfUnavailable').textContent = why;
@@ -2085,12 +2112,13 @@ $('pfLink').onclick = () => busy($('pfLink'), async () => {
 $('pfRenameBtn').onclick = () => { profiles.rename($('pfRename').value); toast('Renamed'); };
 $('pfSignOut').onclick = () => {
   const p = profiles.active();
-  if (p && confirm(`Remove “${p.name}” from this device? It stays on your other devices.`)) profiles.signOut(p.id);
+  if (p && confirm(`Remove “${p.name}” from this device? It stays on your other devices.`)) { account.skip(p.token); profiles.signOut(p.id); }
 };
 $('pfDelete').onclick = () => busy($('pfDelete'), async () => {
   const p = profiles.active();
   if (!p || !confirm(`Delete “${p.name}” everywhere? Its playlists and favorites will be removed from all linked devices.`)) return;
   await profiles.destroy(p.id);
+  await account.forget(p.token).catch(() => {});
   toast(`Deleted “${p.name}”`);
 });
 
@@ -2376,7 +2404,7 @@ renderSaved();
 await detectProxy();
 renderProfiles();
 $('appVersion').textContent = VERSION + (window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : '');
-checkSyncAvailable().then((ok) => { if (ok && profiles.store) $('appVersion').textContent = `${VERSION} · sync storage: ${profiles.store === 'durable' ? 'durable object' : 'KV (fallback)'}`; syncOk = ok; if (ok) { profiles.pull(); refreshTvs(); } });
+checkSyncAvailable().then((ok) => { if (ok && profiles.store) $('appVersion').textContent = `${VERSION} · sync storage: ${profiles.store === 'durable' ? 'durable object' : 'KV (fallback)'}`; syncOk = ok; if (ok) { profiles.pull(); refreshTvs(); account.init(); } });
 // server.js and the Cloudflare deployment include a demo Xtream panel (proxy/xtream-demo.js).
 if (proxy.available && !settings.proxyUrl) {
   const b = document.createElement('button');

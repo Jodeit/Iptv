@@ -187,6 +187,28 @@ sees playlists, favorites or Xtream passwords. The secret only passes through th
 up to 10 minutes. Profiles need HTTPS (or localhost). On Cloudflare, the KV namespace is created automatically on
 deploy (`wrangler.toml`).
 
+### Signing in with Google
+
+With sign-in set up, **Sync → Sign in with Google** puts your profiles on every browser signed into the same
+Google account, no codes needed. In Chrome it signs you in by itself after you've agreed once. Profiles already on a
+device join the account the first time you sign in there; deleting a profile takes it off the account too. The
+Android TV and Quest apps still link through a phone (Google doesn't allow sign-in inside an app's web view).
+
+Signed-in profiles are no longer end-to-end encrypted: the server keeps the account's profile secrets (encrypted with
+`AUTH_SECRET`) so a new browser can open them. Profiles you don't sign in with work exactly as before.
+
+To turn it on:
+
+1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials) → create a project → **OAuth consent
+   screen** (External; the default openid, email and profile scopes need no review) → **Create credentials → OAuth
+   client ID → Web application**. Authorized JavaScript origins: your app's address (e.g.
+   `https://iptv.example.workers.dev`) and `http://localhost:8080` for local use. No redirect URI is needed.
+2. Cloudflare → the Worker → **Settings → Variables and secrets**: `GOOGLE_CLIENT_ID` (text) = the client ID,
+   `AUTH_SECRET` (secret) = a long random string (`openssl rand -base64 32`), and optionally `ALLOWED_EMAILS`
+   (text), comma-separated, to let only those accounts sign in. With `server.js`, set the same environment variables.
+
+Changing `AUTH_SECRET` signs everyone out and makes stored accounts unreadable, so keep it.
+
 ## Home proxy (when Cloudflare can't reach your provider)
 
 The Cloudflare proxy handles stream servers on bare IP addresses and unusual ports itself. `fetch()` refuses those,

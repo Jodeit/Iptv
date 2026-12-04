@@ -11,6 +11,7 @@
 //   DELETE /api/profile/:id            → 204
 //   POST   /api/pair                   { token, name } → { code, expiresIn }
 //   POST   /api/pair/claim             { code } → { token, name } | 404
+//   /api/auth/*, /api/account*         sign-in and accounts, see accounts.js
 //
 // Linking a TV (the TV has no keyboard, so it asks and the phone answers):
 //   POST   /api/tv                     { pub } → { code, expiresIn }   TV registers a one-time public key
@@ -22,13 +23,19 @@
 //
 // `store` is { get(key) → string|null, put(key, value, ttlSeconds?), delete(key) }.
 
+import { handleAccountApi } from './accounts.js';
+
 const ID_RE = /^[0-9a-f]{64}$/;
 const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // no 0/O/1/I/L lookalikes
 const PAIR_TTL = 600;
 const MAX_DATA = 2 * 1024 * 1024; // KV allows 25 MB; a heavy library (ratings, resume points) can pass 512 KB
 const MAX_CLAIM_FAILURES = 20; // per IP per 10 minutes
 
-export async function handleProfileApi({ method, path, body, ip }, store, opts = {}) {
+export async function handleProfileApi({ method, path, body, ip, authorization }, store, opts = {}) {
+  // Sign-in and accounts (see accounts.js)
+  if (path.startsWith('/api/auth/') || path === '/api/account' || path.startsWith('/api/account/')) {
+    return handleAccountApi({ method, path, body, authorization }, store, opts);
+  }
   if (path === '/api/health') return json(200, { sync: true, store: opts.profileHandler ? 'durable' : 'kv' });
 
   // Problems reported by the apps (see js/telemetry.js): the latest thousand, kept for two weeks, readable at /logs.

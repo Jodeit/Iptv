@@ -308,6 +308,16 @@
     <!-- Profile -->
     <section class="tab-body" data-tab="profile">
       <div class="set-group" id="sgProfile">
+      <div id="acctBox" class="account-box hidden">
+        <div id="acctOut">
+          <p class="muted small">Sign in to get your profiles on every browser you use. New profiles follow you automatically.</p>
+          <div id="acctGoogle"></div>
+        </div>
+        <div id="acctIn" class="row hidden">
+          <span id="acctWho" class="grow small"></span>
+          <button id="acctSignOut" class="btn ghost">Sign out</button>
+        </div>
+      </div>
       <div class="profile-card">
         <span class="avatar big" id="pfAvatar">·</span>
         <div class="profile-meta">
@@ -353,7 +363,8 @@
 
       <p id="pfUnavailable" class="muted small proxy-status hidden"></p>
       <p class="muted small">A profile keeps your playlists, favorites, content filter and last playlist in step across
-        devices. It's encrypted on your devices before upload, so the server can't read it, Xtream passwords included.
+        devices. It's encrypted on your devices before upload, so the server can't read it, Xtream passwords included
+        (unless you sign in: then the server keeps your profiles' keys so your other browsers can open them).
         3D, screen and volume settings stay per device. <span class="muted">Tuner <span id="appVersion"></span></span></p>
 
       <div id="pfDanger" class="stack hidden">
