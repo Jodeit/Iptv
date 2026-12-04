@@ -20,10 +20,21 @@ final class VLCController: ObservableObject {
         player.drawable = v
     }
 
-    func play(_ urls: [URL]) {
+    private var startAt: Double = 0
+    @Published private(set) var time: Double = 0    // seconds, films and episodes
+    @Published private(set) var length: Double = 0
+
+    func play(_ urls: [URL], startAt: Double = 0) {
         sources = urls
         sourceIndex = 0
+        self.startAt = startAt
+        time = 0
+        length = 0
         start()
+    }
+
+    func seek(by secs: Int32) {
+        if secs > 0 { player.jumpForward(secs) } else { player.jumpBackward(-secs) }
     }
 
     private func start() {
@@ -34,6 +45,7 @@ final class VLCController: ObservableObject {
         let media = VLCMedia(url: sources[sourceIndex])
         media.addOption(":network-caching=3000")
         media.addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
+        if startAt > 0 { media.addOption(":start-time=\(Int(startAt))") }
         player.media = media
         player.play()
         status = .opening
@@ -46,6 +58,8 @@ final class VLCController: ObservableObject {
 
     private func poll() {
         let s = player.state
+        time = Double(player.time.intValue) / 1000
+        if let l = player.media?.length.intValue, l > 0 { length = Double(l) / 1000 }
         if player.isPlaying {
             status = .playing
         } else if s == .paused {
@@ -88,53 +102,62 @@ struct VLCSurface: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-// Full-screen playback. Siri Remote: up / down change channel, left / right or a click show what's on,
-// play/pause pauses, Menu goes back to the guide.
+// Full-screen playback with a guide you can open over the picture.
+// Live: up / down change channel, a click opens the guide (browse and switch while it keeps playing), left / right
+// show what's on. Films: left / right skip 10 s back / 30 s on. Play/pause pauses; Menu closes the guide, then leaves.
 struct PlayerView: View {
-    let list: [Channel]
-    @State var index: Int
+    enum Focus: Hashable { case video, guide }
+
     @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var vlc = VLCController()
+    @State private var item: PlayItem
     @State private var infoVisible = true
     @State private var infoHide: Task<Void, Never>?
-    @FocusState private var focused: Bool
+    @State private var guideOpen = false
+    @State private var guideGenre = ""
+    @FocusState private var focus: Focus?
 
-    private var channel: Channel { list[index] }
+    init(start: PlayItem) { _item = State(initialValue: start) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
             VLCSurface(controller: vlc)
-            switch vlc.status {
-            case .opening:
-                ProgressView().scaleEffect(1.6).frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .failed(let msg):
-                Text(msg).font(.title3).padding(40).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .paused:
-                Image(systemName: "pause.fill").font(.system(size: 120)).frame(maxWidth: .infinity, maxHeight: .infinity)
-            default:
-                EmptyView()
+            status
+            if guideOpen {
+                MiniGuide(genre: $guideGenre, current: currentChannel) { list, i in
+                    item = .live(list, i)
+                    play()
+                }
+                .focused($focus, equals: .guide)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if infoVisible {
+                info
             }
-            if infoVisible { InfoBar(channel: channel, epg: app.epg, position: index + 1, count: list.count) }
         }
         .ignoresSafeArea()
-        .focusable()
-        .focused($focused)
+        .focusable(!guideOpen)
+        .focused($focus, equals: .video)
+        .onTapGesture { if case .live = item { openGuide() } else { vlc.togglePause(); showInfo() } }
         .onMoveCommand { dir in
-            switch dir {
-            case .up: zap(-1)
-            case .down: zap(1)
+            guard !guideOpen else { return }
+            switch (item, dir) {
+            case (.live, .up): zap(-1)
+            case (.live, .down): zap(1)
+            case (.vod, .left): vlc.seek(by: -10); showInfo()
+            case (.vod, .right): vlc.seek(by: 30); showInfo()
             default: showInfo()
             }
         }
         .onPlayPauseCommand { vlc.togglePause(); showInfo() }
         .onExitCommand {
-            if infoVisible { infoVisible = false } else { dismiss() }
+            if guideOpen { withAnimation { guideOpen = false }; focus = .video }
+            else if infoVisible, case .live = item { infoVisible = false }
+            else { dismiss() }
         }
         .onAppear {
-            focused = true
+            focus = .video
             UIApplication.shared.isIdleTimerDisabled = true
             play()
         }
@@ -144,16 +167,56 @@ struct PlayerView: View {
         }
     }
 
+    private var currentChannel: Channel? {
+        if case .live(let l, let i) = item { return l[i] }
+        return nil
+    }
+
+    @ViewBuilder private var status: some View {
+        switch vlc.status {
+        case .opening:
+            ProgressView().scaleEffect(1.6).frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed(let msg):
+            Text(msg).font(.title3).padding(40).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .paused:
+            Image(systemName: "pause.fill").font(.system(size: 120)).frame(maxWidth: .infinity, maxHeight: .infinity)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var info: some View {
+        switch item {
+        case .live(let list, let i):
+            InfoBar(channel: list[i], position: i + 1, count: list.count)
+        case .vod(let v, _):
+            VodBar(item: v, time: vlc.time, length: vlc.length)
+        }
+    }
+
     private func play() {
-        app.epg.want(channel, client: app.client)
-        vlc.play(channel.sources)
+        switch item {
+        case .live(let list, let i):
+            let ch = list[i]
+            if app.programmes(ch).isEmpty { app.epg.want(ch, client: app.client) }
+            vlc.play(ch.sources)
+        case .vod(let v, let at):
+            if let u = v.url { vlc.play([u], startAt: at) }
+        }
         showInfo()
     }
 
     private func zap(_ d: Int) {
-        guard list.count > 1 else { return }
-        index = (index + d + list.count) % list.count
+        guard case .live(let list, let i) = item, list.count > 1 else { return }
+        item = .live(list, (i + d + list.count) % list.count)
         play()
+    }
+
+    private func openGuide() {
+        withAnimation { guideOpen = true }
+        infoVisible = false
+        focus = .guide
     }
 
     private func showInfo() {
@@ -166,22 +229,69 @@ struct PlayerView: View {
     }
 }
 
+// The guide over the picture: genre chips and a row of what's on, YouTube TV style
+struct MiniGuide: View {
+    @EnvironmentObject var app: AppModel
+    @Binding var genre: String
+    let current: Channel?
+    let pick: ([Channel], Int) -> Void
+
+    var body: some View {
+        let board = app.scoreboard()
+        let items: [NowItem] = genre == LiveView.favs ? app.favoriteChannels.compactMap { ch in
+            app.nowNext(ch).now.map { NowItem(channel: ch, now: $0, next: app.nowNext(ch).next, genre: "", game: nil) }
+        } : app.onNow(genre: genre == LiveView.scores ? "" : genre)
+        var chips: [(String, String)] = [("", "On now")]
+        if !board.isEmpty { chips.insert((LiveView.scores, "🏟 Scores"), at: 0) }
+        if !app.favoriteChannels.isEmpty { chips.append((LiveView.favs, "★ Favourites")) }
+        chips += app.genreCounts().map { ($0.0, $0.0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            ChipRow(chips: chips, selected: $genre)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 30) {
+                    if genre == LiveView.scores {
+                        let list = board.map { $0.channel }
+                        ForEach(Array(board.enumerated()), id: \.element.id) { i, row in
+                            Button { pick(list, i) } label: { GameTile(game: row.game, channel: row.channel, compact: true) }
+                                .buttonStyle(.card)
+                        }
+                    } else {
+                        let list = items.map { $0.channel }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
+                            Button { pick(list, i) } label: { NowCard(item: it, compact: true) }
+                                .buttonStyle(.card)
+                        }
+                    }
+                }
+                .padding(.horizontal, 60).padding(.vertical, 30)
+            }
+            .focusSection()
+        }
+        .padding(.bottom, 40)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .center))
+    }
+}
+
 struct InfoBar: View {
+    @EnvironmentObject var app: AppModel
     let channel: Channel
-    @ObservedObject var epg: EPGStore
     let position: Int
     let count: Int
 
     var body: some View {
-        let nn = epg.nowNext(channel)
+        let nn = app.nowNext(channel)
+        let game = nn.now.flatMap { app.sports.match(channel, $0) }
         HStack(alignment: .center, spacing: 30) {
             Logo(url: channel.logo).frame(width: 160, height: 90)
             VStack(alignment: .leading, spacing: 8) {
-                Text(channel.name).font(.title2).bold().lineLimit(1)
+                Text(channel.title).font(.title2).bold().lineLimit(1)
                 if let now = nn.now {
-                    Text("\(now.start.formatted(date: .omitted, time: .shortened))–\(now.stop.formatted(date: .omitted, time: .shortened))  \(now.title)")
+                    Text("\(now.start.formatted(date: .omitted, time: .shortened))–\(now.stop.formatted(date: .omitted, time: .shortened))  \(game?.title ?? now.title)")
                         .font(.headline).lineLimit(1)
-                    ProgressView(value: min(1, max(0, Date().timeIntervalSince(now.start) / now.stop.timeIntervalSince(now.start))))
+                    if let g = game, let a = g.away, let h = g.home {
+                        Text("\(g.period)  ·  \(a.name) \(a.score) – \(h.score) \(h.name)").font(.callout)
+                    }
+                    ProgressView(value: now.progress)
                     if !now.description.isEmpty {
                         Text(now.description).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -192,7 +302,33 @@ struct InfoBar: View {
                 }
             }
             Spacer()
-            Text("\(position) / \(count)\n▲▼ channels").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            Text("\(position) / \(count)\n▲▼ channels  ·  click: guide").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        .padding(40)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30))
+        .padding(.horizontal, 80)
+        .padding(.bottom, 60)
+    }
+}
+
+struct VodBar: View {
+    let item: VodItem
+    let time: Double
+    let length: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(item.kind == .episode ? "\(Titles.parse(item.seriesName).title)  ·  S\(item.season) E\(item.episode)  \(item.name)" : item.title)
+                .font(.title3).bold().lineLimit(1)
+            ProgressView(value: length > 0 ? min(1, time / length) : 0)
+            HStack {
+                Text(clock(time))
+                Spacer()
+                Text("◀ 10 s   ▶ 30 s")
+                Spacer()
+                Text(length > 0 ? "-\(clock(max(0, length - time)))" : "")
+            }
+            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(40)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30))

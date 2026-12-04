@@ -37,17 +37,38 @@ struct ProfileDoc {
     }
 
     var contentFilter: ContentFilter { ContentFilter(raw["contentFilter"] as? [String: Any]) }
+
+    // Resume points: key → seconds watched and length (see Titles.progressKey)
+    var progress: [String: (t: Double, d: Double)] {
+        var out: [String: (t: Double, d: Double)] = [:]
+        for (k, v) in raw["progress"] as? [String: Any] ?? [:] {
+            guard let p = v as? [String: Any], let t = jsonDouble(p["t"]) else { continue }
+            out[k] = (t, jsonDouble(p["d"]) ?? 0)
+        }
+        return out
+    }
 }
 
 // Region filter for live channels (js/filter.js): "US, USA, United States" keeps groups with the token US or USA,
 // or the phrase UNITED STATES. Off unless the profile turned it on.
 struct ContentFilter {
+    static let defaultPrimary = "VOD | EN*, VOD | IMDB TOP 500, SRS | EN*"
     let on: Bool
     let live: String
+    let market: String
+    let localOnly: Bool
+    let dedupe: Bool
+    let vodPrimary: String
 
     init(_ cfg: [String: Any]?) {
         on = cfg?["on"] as? Bool ?? false
         live = cfg?["live"] as? String ?? "US, USA, United States"
+        market = cfg?["market"] as? String ?? ""
+        localOnly = cfg?["localOnly"] as? Bool ?? true
+        dedupe = cfg?["dedupe"] as? Bool ?? true
+        // A guess shipped in v0.13.0 counts as unset (js/main.js vod.primary)
+        let p = cfg?["vodPrimary"] as? String ?? Self.defaultPrimary
+        vodPrimary = p == "VOD | EN*, VOD | IMDB TOP 500, SERIES | EN*" ? Self.defaultPrimary : p
     }
 
     func keepsLive(_ group: String) -> Bool {

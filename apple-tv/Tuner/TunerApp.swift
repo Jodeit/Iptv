@@ -34,7 +34,7 @@ struct RootView: View {
                 Text(what).font(.title3).foregroundStyle(.secondary)
             }
         case .ready:
-            GuideView()
+            MainView()
         case .failed(let message):
             VStack(spacing: 40) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 80)).foregroundStyle(.yellow)

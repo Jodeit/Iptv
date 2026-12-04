@@ -35,16 +35,63 @@ struct Channel: Identifiable, Hashable {
     let name: String
     let logo: URL?
     let group: String
-    let epgID: String
-    // What to try, in order: the panel's raw MPEG-TS address (what the web app plays), then the usual /live/ forms.
-    let sources: [URL]
+    var epgID: String
+    // What to try, in order: the panel's raw MPEG-TS address (what the web app plays), then the usual /live/ forms,
+    // then the same for duplicate copies of this station.
+    var sources: [URL]
+    // From Normalize.annotate: the name without decoration, and the network and city of a local station
+    var clean = ""
+    var net = ""
+    var market = ""
+
+    var title: String { clean.isEmpty ? name : clean }
 }
 
 struct Programme: Hashable {
     let title: String
     let description: String
+    var category = ""
     let start: Date
     let stop: Date
+
+    init(title: String, description: String, category: String = "", start: Date, stop: Date) {
+        self.title = title
+        self.description = description
+        self.category = category
+        self.start = start
+        self.stop = stop
+    }
+
+    var progress: Double {
+        let total = stop.timeIntervalSince(start)
+        return total > 0 ? min(1, max(0, Date().timeIntervalSince(start) / total)) : 0
+    }
+}
+
+enum VodKind: String { case movie, series, episode }
+
+// A film, a show, or one episode of a show
+struct VodItem: Identifiable, Hashable {
+    let id: String
+    let kind: VodKind
+    let name: String
+    let poster: URL?
+    var rating: Double = 0
+    var year = 0
+    var added = 0
+    var plot = ""
+    var genre = ""
+    var cast = ""
+    var streamID = 0     // films
+    var seriesID = 0     // shows and episodes
+    var url: URL?        // films and episodes
+    var seriesName = ""  // episodes
+    var season = 0
+    var episode = 0
+    var runtime = ""
+
+    var title: String { Titles.parse(name).title.isEmpty ? name : Titles.parse(name).title }
+    var progressKey: String { Titles.progressKey(kind: kind, name: name, seriesName: seriesName, season: season, episode: episode) }
 }
 
 enum XtreamError: LocalizedError {
@@ -121,12 +168,107 @@ final class XtreamClient {
             let plain = "\(streamBase)/\(auth)/\(sid)"
             let sources = [plain, "\(streamBase)/live/\(auth)/\(sid).ts", "\(streamBase)/live/\(auth)/\(sid).m3u8"].compactMap(URL.init(string:))
             let logo = (s["stream_icon"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
-            return Channel(id: plain, streamID: sid, num: jsonInt(s["num"]) ?? i + 1, name: (s["name"] as? String) ?? "Channel \(sid)",
-                           logo: logo, group: names[jsonString(s["category_id"])] ?? "", epgID: (s["epg_channel_id"] as? String) ?? "",
-                           sources: sources)
+            let name = (s["name"] as? String) ?? "Channel \(sid)", group = names[jsonString(s["category_id"])] ?? ""
+            let a = Normalize.annotate(name: name, group: group)
+            return Channel(id: plain, streamID: sid, num: jsonInt(s["num"]) ?? i + 1, name: name, logo: logo, group: group,
+                           epgID: (s["epg_channel_id"] as? String) ?? "", sources: sources, clean: a.clean, net: a.net, market: a.market)
         }
         if category == nil { allLive = list }
         return list
+    }
+
+    // The panel's whole guide in one XMLTV file (most panels have it): programmes from 3 hours ago to `hours` ahead
+    // for the given guide ids. nil if the panel has none.
+    func xmltv(ids: Set<String>, hours: Double = 12) async -> [String: [Programme]]? {
+        var c = URLComponents(string: "\(account.server)/xmltv.php")!
+        c.queryItems = [URLQueryItem(name: "username", value: account.username), URLQueryItem(name: "password", value: account.password)]
+        guard let u = c.url, let (file, res) = try? await session.download(from: u),
+              ((res as? HTTPURLResponse)?.statusCode ?? 200) < 300 else { return nil }
+        defer { try? FileManager.default.removeItem(at: file) }
+        return await Task.detached(priority: .utility) {
+            XMLTVParser.parse(file: file, ids: ids, from: Date().addingTimeInterval(-3 * 3600), to: Date().addingTimeInterval(hours * 3600))
+        }.value
+    }
+
+    // ---- Movies and shows ----
+    func vodCategories(_ kind: VodKind) async throws -> [Category] {
+        let rows = try await json(url(kind == .movie ? "get_vod_categories" : "get_series_categories")) as? [[String: Any]] ?? []
+        return rows.map { Category(id: jsonString($0["category_id"]), name: ($0["category_name"] as? String) ?? "Uncategorized") }
+    }
+
+    func vodItems(_ kind: VodKind, category: String) async throws -> [VodItem] {
+        let rows = try await json(url(kind == .movie ? "get_vod_streams" : "get_series", ["category_id": category])) as? [[String: Any]] ?? []
+        let auth = "\(account.username.uriComponent)/\(account.password.uriComponent)"
+        return rows.compactMap { r in
+            let name = (r["name"] as? String) ?? ""
+            if kind == .movie {
+                guard let sid = jsonInt(r["stream_id"]) else { return nil }
+                let ext = (r["container_extension"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
+                let u = "\(streamBase)/movie/\(auth)/\(sid).\(ext)"
+                return VodItem(id: u, kind: .movie, name: name, poster: imageURL(r["stream_icon"]), rating: jsonDouble(r["rating"]) ?? 0,
+                               year: jsonInt(r["year"]) ?? Titles.parse(name).year, added: jsonInt(r["added"]) ?? 0, streamID: sid, url: URL(string: u))
+            }
+            guard let sid = jsonInt(r["series_id"]) else { return nil }
+            return VodItem(id: "xtream-series:\(sid)", kind: .series, name: name, poster: imageURL(r["cover"]), rating: jsonDouble(r["rating"]) ?? 0,
+                           year: Titles.parse(name).year, added: jsonInt(r["last_modified"]) ?? 0, plot: (r["plot"] as? String) ?? "",
+                           genre: (r["genre"] as? String) ?? "", cast: (r["cast"] as? String) ?? "", seriesID: sid)
+        }
+    }
+
+    // A film's plot, cast and runtime
+    func movieInfo(_ item: VodItem) async -> VodItem {
+        guard let r = try? await json(url("get_vod_info", ["vod_id": String(item.streamID)])) as? [String: Any],
+              let i = r["info"] as? [String: Any] else { return item }
+        var out = item
+        out.plot = (i["plot"] as? String) ?? (i["description"] as? String) ?? item.plot
+        out.cast = (i["cast"] as? String) ?? (i["actors"] as? String) ?? item.cast
+        out.genre = (i["genre"] as? String) ?? item.genre
+        out.runtime = runtime(i["duration"]) ?? runtime(i["duration_secs"]) ?? ""
+        return out
+    }
+
+    // A show's episodes, season by season, plus its plot
+    func episodes(_ show: VodItem) async throws -> (show: VodItem, episodes: [VodItem]) {
+        guard let info = try await json(url("get_series_info", ["series_id": String(show.seriesID)])) as? [String: Any] else { return (show, []) }
+        var s = show
+        if let si = info["info"] as? [String: Any] {
+            s.plot = (si["plot"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.plot
+            s.cast = (si["cast"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.cast
+            s.genre = (si["genre"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.genre
+        }
+        let auth = "\(account.username.uriComponent)/\(account.password.uriComponent)"
+        var out: [VodItem] = []
+        let seasons = info["episodes"] as? [String: Any] ?? [:]
+        for key in seasons.keys.sorted(by: { (Int($0) ?? 0) < (Int($1) ?? 0) }) {
+            for e in seasons[key] as? [[String: Any]] ?? [] {
+                let id = jsonString(e["id"])
+                let ext = (e["container_extension"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "mp4"
+                let u = "\(streamBase)/series/\(auth)/\(id).\(ext)"
+                let ei = e["info"] as? [String: Any] ?? [:]
+                let n = jsonInt(e["episode_num"]) ?? 0, season = Int(key) ?? jsonInt(e["season"]) ?? 0
+                out.append(VodItem(id: u, kind: .episode, name: (e["title"] as? String) ?? "Episode \(n)",
+                                   poster: imageURL(ei["movie_image"]) ?? show.poster, plot: (ei["plot"] as? String) ?? "",
+                                   seriesID: show.seriesID, url: URL(string: u), seriesName: show.name, season: season, episode: n,
+                                   runtime: runtime(ei["duration"]) ?? runtime(ei["duration_secs"]) ?? ""))
+            }
+        }
+        return (s, out)
+    }
+
+    private func imageURL(_ v: Any?) -> URL? {
+        guard let s = v as? String, !s.isEmpty else { return nil }
+        return URL(string: s)
+    }
+
+    // "02:22:00" or 8520 seconds → "2h 22m"
+    private func runtime(_ v: Any?) -> String? {
+        var secs = 0
+        if let s = v as? String, s.contains(":") {
+            let p = s.split(separator: ":").compactMap { Int($0) }
+            secs = p.reduce(0) { $0 * 60 + $1 }
+        } else if let n = jsonInt(v) { secs = n }
+        guard secs > 60 else { return nil }
+        return secs >= 3600 ? "\(secs / 3600)h \(secs % 3600 / 60)m" : "\(secs / 60) min"
     }
 
     // Now and the next few programmes for one channel (titles come base64-encoded).

@@ -15,6 +15,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Tuner
+        CFBundleName: Tuner
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
@@ -25,11 +26,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jodeit.tuner.tv
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "${TEAM_ID}"
         TARGETED_DEVICE_FAMILY: "3"
+        # Tuner/Assets.xcassets: layered home-screen icon and Top Shelf banner
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
         # CocoaPods' "Embed Pods Frameworks" script doesn't run inside Xcode's script sandbox
         ENABLE_USER_SCRIPT_SANDBOXING: NO

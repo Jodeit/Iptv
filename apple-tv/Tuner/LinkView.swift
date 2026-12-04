@@ -10,7 +10,7 @@ struct LinkView: View {
     @State private var problem: String?
     @State private var attempt = 0
 
-    struct Offer: Equatable { let token: String; let name: String }
+    struct Offer: Equatable { let token: String; let name: String; let session: String? }
 
     var body: some View {
         VStack(spacing: 50) {
@@ -18,7 +18,7 @@ struct LinkView: View {
             if let offer {
                 Text("Use the profile “\(offer.name)” from your phone?").font(.title2)
                 HStack(spacing: 40) {
-                    Button("Use it") { Task { await app.linked(token: offer.token, name: offer.name) } }
+                    Button("Use it") { Task { await app.linked(token: offer.token, name: offer.name, session: offer.session) } }
                     Button("Not mine") { self.offer = nil; attempt += 1 }
                 }
             } else if let code {
@@ -58,12 +58,16 @@ struct LinkView: View {
                     switch await SyncAPI.pollTV(code: reg.code) {
                     case .waiting: continue
                     case .expired: break poll
-                    case .blob(let b64):
+                    case .blob(let b64, let s64):
                         await SyncAPI.forgetTV(code: reg.code)
                         guard let blob = Data(base64URL: b64),
                               let obj = try JSONSerialization.jsonObject(with: key.decrypt(blob)) as? [String: Any],
                               let token = obj["token"] as? String else { throw CryptoError.badBlob }
-                        offer = Offer(token: token, name: (obj["name"] as? String) ?? "Profile")
+                        let session = s64.flatMap { Data(base64URL: $0) }.flatMap { try? key.decrypt($0) }.flatMap { String(data: $0, encoding: .utf8) }
+                        let offer = Offer(token: token, name: (obj["name"] as? String) ?? "Profile", session: session)
+                        // Sent by a signed-in phone: the account is yours already, so no need to ask
+                        if session != nil { await app.linked(token: offer.token, name: offer.name, session: session); return }
+                        self.offer = offer
                         return
                     }
                 }

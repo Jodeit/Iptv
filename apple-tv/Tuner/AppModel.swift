@@ -1,5 +1,17 @@
+import Combine
 import Foundation
 import SwiftUI
+
+// A programme airing now on one of your channels, with its kind and (for sport) the game it is
+struct NowItem: Identifiable, Hashable {
+    let channel: Channel
+    let now: Programme
+    let next: Programme?
+    let genre: String
+    let game: Game?
+    var id: String { channel.id }
+    var title: String { game?.title ?? now.title }
+}
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -7,20 +19,48 @@ final class AppModel: ObservableObject {
 
     @Published var phase: Phase = .starting
     @Published private(set) var profileName = Store.profileName
+    @Published private(set) var accountName = ""
+    @Published private(set) var profiles: [ProfileRef] = []
     @Published private(set) var playlists: [Playlist] = []
     @Published private(set) var playlist: Playlist?
-    @Published private(set) var categories: [Category] = []
     @Published private(set) var favorites: Set<String> = []
+    // Live
+    @Published private(set) var channels: [Channel] = []     // tidied: filtered, local stations, one per station
+    @Published private(set) var groups: [Category] = []      // the provider's folders that still have channels
+    @Published private(set) var guide: [String: [Programme]] = [:]
+    @Published private(set) var guideState = "Loading the guide…"
+    @Published private(set) var tick = Date()                // moves once a minute so "now" rows refresh
     let epg = EPGStore()
+    let sports = Sports()
+    // Movies and shows
+    @Published private(set) var vod: [VodKind: VodShelf] = [:]
+    private(set) var progress: [String: (t: Double, d: Double)] = [:]
+
     private(set) var client: XtreamClient?
     private var doc: ProfileDoc?
     private var lastPull = Date.distantPast
+    private var timer: Timer?
+    private var bag: Set<AnyCancellable> = []
 
+    init() {
+        // Scores and per-channel guide data repaint whatever shows them
+        sports.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        epg.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.tick = Date()
+                self?.sports.wantAll()
+            }
+        }
+    }
+
+    // ---------- Profile ----------
     func start() async {
         guard let token = Store.token else { phase = .linking; return }
         phase = .loading("Opening your profile…")
         do {
-            try await pull(token: token)
+            await refreshAccount()
+            try await pull(token: Store.token ?? token)
             let pick = playlists.first { $0.key == Store.playlistKey } ?? playlists.first { $0.url == doc?.lastURL } ?? playlists.first
             guard let pick else {
                 phase = .failed("“\(profileName)” has no Xtream playlists yet. Add one on your phone (Settings → Sources), then try again.")
@@ -32,11 +72,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // A phone sent this profile (LinkView)
-    func linked(token: String, name: String) async {
+    // A phone sent its profile (and, when it's signed in, its account session)
+    func linked(token: String, name: String, session: String?) async {
         Store.token = token
         Store.profileName = name
         Store.playlistKey = nil
+        Keychain.set("session", session)
         profileName = name
         await start()
     }
@@ -45,10 +86,42 @@ final class AppModel: ObservableObject {
         Store.token = nil
         Store.profileName = ""
         Store.playlistKey = nil
+        Keychain.set("session", nil)
         profileName = ""
+        accountName = ""
+        profiles = []
         client = nil
-        categories = []
+        channels = []
         phase = .linking
+    }
+
+    // Signed-in account: every profile on it, so the TV can switch between them. A dead session falls back to the
+    // single linked profile.
+    private func refreshAccount() async {
+        guard let session = Keychain.get("session") else { return }
+        do {
+            guard let acct = try await SyncAPI.accountProfiles(session: session) else {
+                Keychain.set("session", nil)
+                accountName = ""
+                profiles = []
+                return
+            }
+            accountName = acct.name
+            profiles = acct.profiles
+            if let t = Store.token, !acct.profiles.contains(where: { $0.token == t }), let first = acct.profiles.first {
+                Store.token = first.token
+                Store.profileName = first.name
+                profileName = first.name
+            }
+        } catch { /* offline: keep what we have */ }
+    }
+
+    func switchProfile(token: String, name: String) async {
+        Store.token = token
+        Store.profileName = name
+        Store.playlistKey = nil
+        profileName = name
+        await start()
     }
 
     private func pull(token: String) async throws {
@@ -59,17 +132,19 @@ final class AppModel: ObservableObject {
         let d = try ProfileDoc(data: keys.decrypt(remote.data))
         doc = d
         lastPull = Date()
-        // Only Xtream accounts for now: plain M3U playlists come later
         playlists = d.playlists.filter { XtreamAccount(playlistURL: $0.url) != nil }
         favorites = d.favorites
+        progress = d.progress
     }
 
-    // Back on screen: pick up favourites and playlists changed on the phone (at most every few minutes).
+    // Back on screen: pick up what changed on the phone (at most every few minutes)
     func refreshProfile() async {
         guard phase == .ready, let token = Store.token, Date().timeIntervalSince(lastPull) > 180 else { return }
+        await refreshAccount()
         try? await pull(token: token)
     }
 
+    // ---------- Playlist ----------
     func open(_ p: Playlist) async {
         guard let account = XtreamAccount(playlistURL: p.url) else { return }
         phase = .loading("Signing in to \(p.name)…")
@@ -77,32 +152,122 @@ final class AppModel: ObservableObject {
         do {
             try await c.login()
             phase = .loading("Loading channels…")
+            _ = try await c.liveCategories()
+            let raw = try await c.liveChannels(category: nil)
             let filter = doc?.contentFilter ?? ContentFilter(nil)
-            let cats = try await c.liveCategories().filter { filter.keepsLive($0.name) }
+            var list = raw.filter { filter.keepsLive($0.group) }
+            if filter.localOnly { list = Normalize.localFilter(list, home: filter.market.isEmpty ? Normalize.defaultMarket : filter.market) }
+            if filter.dedupe { list = Normalize.dedupe(list, favorites: favorites) }
             client = c
             playlist = p
             Store.playlistKey = p.key
+            channels = list
+            var seen = Set<String>()
+            groups = list.compactMap { ch in seen.insert(ch.group).inserted ? Category(id: ch.group, name: ch.group) : nil }
             epg.reset()
-            categories = [Category(id: Category.favoritesID, name: "Favourites")] + cats
+            guide = [:]
+            vod = [.movie: VodShelf(kind: .movie), .series: VodShelf(kind: .series)]
             phase = .ready
+            sports.wantAll()
+            loadGuide()
         } catch {
             phase = .failed("\(p.name): \(error.localizedDescription)")
         }
     }
 
-    func channels(in cat: Category) async throws -> [Channel] {
-        guard let client else { return [] }
-        if cat.isFavorites {
-            let all = try await client.liveChannels(category: nil)
-            return all.filter { favorites.contains($0.id) }
+    // The whole guide in one go (xmltv.php), so "On now" can group every channel by what's airing
+    private func loadGuide() {
+        guard let client else { return }
+        guideState = "Loading the guide…"
+        let ids = Set(channels.map(\.epgID).filter { !$0.isEmpty })
+        Task {
+            if let g = await client.xmltv(ids: ids), !g.isEmpty {
+                guide = g
+                guideState = ""
+            } else {
+                guideState = "This provider has no full guide, so programmes load channel by channel."
+            }
         }
-        return try await client.liveChannels(category: cat.id)
     }
 
+    func programmes(_ ch: Channel) -> [Programme] {
+        if !ch.epgID.isEmpty, let g = guide[ch.epgID], !g.isEmpty { return g }
+        return epg.listings[ch.streamID] ?? []
+    }
+
+    func nowNext(_ ch: Channel) -> (now: Programme?, next: Programme?) {
+        let date = Date()
+        let list = programmes(ch).filter { $0.stop > date }
+        guard let first = list.first else { return (nil, nil) }
+        return first.start <= date ? (first, list.dropFirst().first) : (nil, first)
+    }
+
+    // Everything airing now, by genre ("" = all of it)
+    func onNow(genre: String = "") -> [NowItem] {
+        _ = tick
+        var out: [NowItem] = []
+        for ch in channels {
+            let nn = nowNext(ch)
+            guard let now = nn.now else { continue }
+            let g = Genre.of(now, channel: ch)
+            if !genre.isEmpty && g != genre { continue }
+            out.append(NowItem(channel: ch, now: now, next: nn.next, genre: g, game: g == "Sports" ? sports.match(ch, now) : nil))
+        }
+        return out
+    }
+
+    func genreCounts() -> [(String, Int)] {
+        let all = onNow()
+        return Genre.all.compactMap { g in
+            let n = all.filter { $0.genre == g }.count
+            return n > 0 ? (g, n) : nil
+        }
+    }
+
+    // One tile per game, on the channel of yours that carries it
+    func scoreboard() -> [ScoreRow] {
+        _ = sports.revision
+        var best: [String: (Game, Channel, Int)] = [:]
+        for ch in channels {
+            for g in sports.games(for: ch) {
+                let rank = ch.title.hasSuffix(" 1") ? 2 : 1
+                if let had = best[g.key], had.2 >= rank { continue }
+                best[g.key] = (g, ch, rank)
+            }
+        }
+        return best.values.map { ScoreRow(game: $0.0, channel: $0.1) }.sorted { a, b in
+            if a.game.sport != b.game.sport { return a.game.sport < b.game.sport }
+            if a.game.when != b.game.when { return a.game.when.rawValue < b.game.when.rawValue }
+            return a.game.when == .final ? a.game.start > b.game.start : a.game.start < b.game.start
+        }
+    }
+
+    func channels(inGroup g: String) -> [Channel] { channels.filter { $0.group == g } }
+    var favoriteChannels: [Channel] { channels.filter { favorites.contains($0.id) } }
     func isFavorite(_ ch: Channel) -> Bool { favorites.contains(ch.id) }
+
+    // ---------- Movies and shows ----------
+    // Shelves are made when a playlist opens; each loads the first time its tab is shown
+    func shelf(_ kind: VodKind) -> VodShelf { vod[kind] ?? VodShelf(kind: kind) }
+
+    func startShelf(_ kind: VodKind) {
+        guard let client, let s = vod[kind] else { return }
+        s.startIfNeeded(client: client, primary: doc?.contentFilter.vodPrimary ?? ContentFilter.defaultPrimary)
+    }
+
+    func resumePoint(_ item: VodItem) -> Double? {
+        guard let p = progress[item.progressKey] ?? progress[item.id], p.t > 30, p.d <= 0 || p.t < p.d - 60 else { return nil }
+        return p.t
+    }
 }
 
-// Now / next for the channels on screen, fetched one channel at a time as rows appear.
+struct ScoreRow: Identifiable {
+    let game: Game
+    let channel: Channel
+    var id: String { game.key }
+}
+
+// Now / next for one channel at a time, for providers without a full guide
 @MainActor
 final class EPGStore: ObservableObject {
     @Published private(set) var listings: [Int: [Programme]] = [:]
@@ -119,11 +284,110 @@ final class EPGStore: ObservableObject {
             pending.remove(ch.streamID)
         }
     }
+}
 
-    func nowNext(_ ch: Channel, at date: Date = Date()) -> (now: Programme?, next: Programme?) {
-        let list = (listings[ch.streamID] ?? []).filter { $0.stop > date }
-        guard let first = list.first else { return (nil, nil) }
-        if first.start <= date { return (first, list.dropFirst().first) }
-        return (nil, first)
+// Movies or shows: the folders matching the profile's "primary" patterns ("VOD | EN*, VOD | IMDB TOP 500"), merged into
+// one list, with each folder's name after the pattern as a genre ("VOD | EN Action" → "Action"), like the website.
+@MainActor
+final class VodShelf: ObservableObject {
+    let kind: VodKind
+    @Published private(set) var items: [VodItem] = []
+    @Published private(set) var tags: [String] = []          // genres, in folder order
+    @Published private(set) var loading = true
+    @Published private(set) var problem: String?
+    private(set) var tagsOf: [String: Set<String>] = [:]     // item id → genres
+
+    init(kind: VodKind) { self.kind = kind }
+
+    private static func norm(_ s: String) -> String {
+        re("[\\s|:\\-–_]+").replace(s.uppercased(), with: " ").trimmingCharacters(in: .whitespaces)
     }
+
+    private static func primaryMatch(_ name: String, _ pats: [String]) -> String {
+        let n = norm(name)
+        for p in pats {
+            let star = p.hasSuffix("*")
+            var base = p
+            while base.hasSuffix("*") { base.removeLast() }
+            let pn = norm(base)
+            if pn.isEmpty { continue }
+            if n == pn || n.hasPrefix(pn + " ") || (star && n.hasPrefix(pn)) { return pn }
+        }
+        return ""
+    }
+
+    private static func pretty(_ s: String) -> String {
+        guard s == s.uppercased() else { return s }
+        return s.lowercased().capitalized.replacingOccurrences(of: "Imdb", with: "IMDB").replacingOccurrences(of: "Tv", with: "TV")
+    }
+
+    private static func isCollection(_ s: String) -> Bool { re("\\b(top|imdb|best|collection|oscar|award|classics?)\\b").test(s) }
+
+    private static func label(_ name: String, _ matched: String) -> String {
+        let words = name.split(whereSeparator: { " |:-–_".contains($0) }).map(String.init)
+        let skip = matched.isEmpty ? 0 : matched.split(separator: " ").count
+        let head = words.prefix(skip).map { $0.uppercased() }.joined(separator: " ")
+        let rest = (head == matched ? Array(words.dropFirst(skip)) : words).joined(separator: " ")
+        if rest.isEmpty && isCollection(name) { return pretty(words.filter { $0.uppercased() != "VOD" }.joined(separator: " ")) }
+        if re("\\bclassics?\\b").test(rest) { return "Classics" }
+        return pretty(rest.isEmpty ? "General" : rest)
+    }
+
+    private var started = false
+
+    func startIfNeeded(client: XtreamClient, primary: String) {
+        guard !started else { return }
+        started = true
+        Task {
+            do {
+                let pats = primary.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                let all = try await client.vodCategories(kind)
+                var chosen = all.compactMap { c -> (Category, String)? in
+                    let m = Self.primaryMatch(c.name, pats)
+                    return m.isEmpty ? nil : (c, Self.label(c.name, m))
+                }
+                if chosen.isEmpty { chosen = all.prefix(60).map { ($0, Self.label($0.name, "")) } }
+                chosen.sort { Self.isCollection($0.1) && !Self.isCollection($1.1) }
+                var byKey: [String: Int] = [:]
+                for (c, label) in chosen {
+                    guard let list = try? await client.vodItems(kind, category: c.id) else { continue }
+                    var batch = items
+                    for it in list {
+                        let t = Titles.parse(it.name)
+                        let key = t.title.lowercased().filter { $0.isLetter || $0.isNumber } + "|\(it.year == 0 ? t.year : it.year)"
+                        if let i = byKey[key] {
+                            tagsOf[batch[i].id, default: []].insert(label)
+                        } else {
+                            byKey[key] = batch.count
+                            batch.append(it)
+                            tagsOf[it.id, default: []].insert(label)
+                        }
+                    }
+                    if !tags.contains(label) { tags.append(label) }
+                    items = batch
+                    loading = false
+                }
+                loading = false
+                if items.isEmpty { problem = "No \(kind == .movie ? "movies" : "shows") found with this profile’s filter." }
+            } catch {
+                loading = false
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    func items(tag: String, sort: VodSort) -> [VodItem] {
+        let list = tag.isEmpty ? items : items.filter { tagsOf[$0.id]?.contains(tag) == true }
+        switch sort {
+        case .added: return list.sorted { $0.added > $1.added }
+        case .rating: return list.sorted { $0.rating > $1.rating }
+        case .year: return list.sorted { $0.year > $1.year }
+        case .title: return list.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
+    }
+}
+
+enum VodSort: String, CaseIterable, Identifiable {
+    case added = "Recently added", rating = "Top rated", year = "Newest", title = "A–Z"
+    var id: String { rawValue }
 }

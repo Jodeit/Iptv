@@ -20,10 +20,13 @@ Devices), and press Run. `TEAM_ID=XXXXXXXXXX ./setup.sh` fills the team in for y
 
 Run `./setup.sh` again after pulling changes that add Swift files (the project is generated, not committed).
 
-## What's in it so far
+## What's in it
 
-- Linking with a phone (QR or code), profile read and decrypted on the TV
-- Live guide: the profile's Xtream playlists, categories (with the profile's region filter), favourites, now/next
-- Player: up/down changes channel, left/right shows info, play/pause, Menu back to the guide
+- Linking: scan the QR with a phone; a signed-in phone links the whole account (every profile), otherwise one profile
+- Live: "On now" by genre from the provider's full guide (xmltv.php), the Scoreboard (ESPN scores matched to your
+  channels), favourites; channels tidied like the website (clean names, one per station, your city's locals)
+- Player: VLC's engine. Live: up/down change channel, click opens the guide over the picture. Films: left/right skip
+- Movies and Shows: the profile's chosen folders merged, genres as chips, posters, details, seasons, resume points
+- Channels: the provider's folders, and Settings (profile, playlist, unlink)
 
-Next: Movies and Shows, then favourites and resume points written back to the profile.
+Not yet: writing favourites and resume points back to the profile, plain M3U playlists.

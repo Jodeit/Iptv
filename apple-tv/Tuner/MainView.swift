@@ -1,0 +1,267 @@
+import SwiftUI
+
+// What's being played: a live channel within a list (so up/down can change channel), or a film or episode
+enum PlayItem: Identifiable {
+    case live([Channel], Int)
+    case vod(VodItem, startAt: Double)
+    var id: String {
+        switch self {
+        case .live(let l, let i): return "live:\(l[i].id)"
+        case .vod(let v, let t): return "vod:\(v.id)@\(t)"
+        }
+    }
+}
+
+final class Playback: ObservableObject {
+    @Published var item: PlayItem?
+}
+
+// Tabs along the top, like the Apple TV's own apps: Live, Movies, Shows, Channels, Settings
+struct MainView: View {
+    @EnvironmentObject var app: AppModel
+    @StateObject private var playback = Playback()
+
+    var body: some View {
+        TabView {
+            LiveView().tabItem { Text("Live") }
+            VodView(kind: .movie).tabItem { Text("Movies") }
+            VodView(kind: .series).tabItem { Text("Shows") }
+            GuideView().tabItem { Text("Channels") }
+            SettingsView().tabItem { Text("Settings") }
+        }
+        .environmentObject(playback)
+        .fullScreenCover(item: $playback.item) { item in
+            PlayerView(start: item).environmentObject(app)
+        }
+    }
+}
+
+// A row of filter chips that select on focus (browsing previews as you move, like the website's TV view)
+struct ChipRow: View {
+    let chips: [(String, String)] // key, label
+    @Binding var selected: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 20) {
+                ForEach(chips, id: \.0) { c in
+                    Button { selected = c.0 } label: {
+                        Text(c.1).font(.callout).fontWeight(c.0 == selected ? .bold : .regular)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(c.0 == selected ? .accentColor : nil)
+                }
+            }
+            .padding(.horizontal, 60)
+            .padding(.vertical, 20)
+        }
+        .focusSection()
+    }
+}
+
+// ---------- Live: what's on now, by genre, and the scoreboard ----------
+struct LiveView: View {
+    @EnvironmentObject var app: AppModel
+    @EnvironmentObject var playback: Playback
+    @State private var genre = ""
+    @State private var chose = false
+
+    static let scores = "__scores", favs = "__favs"
+
+    var body: some View {
+        let board = app.scoreboard()
+        let counts = app.genreCounts()
+        var chips: [(String, String)] = []
+        if !board.isEmpty { chips.append((Self.scores, "🏟 Scoreboard \(board.count)")) }
+        chips.append(("", "On now"))
+        if !app.favoriteChannels.isEmpty { chips.append((Self.favs, "★ Favourites")) }
+        chips += counts.map { ($0.0, "\($0.0) \($0.1)") }
+        return VStack(alignment: .leading, spacing: 0) {
+            ChipRow(chips: chips, selected: $genre)
+            if !app.guideState.isEmpty {
+                Text(app.guideState).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 60)
+            }
+            if genre == Self.scores {
+                ScoreGrid(board: board) { ch in play(ch, in: board.map { $0.channel }) }
+            } else if genre == Self.favs {
+                ChannelList(channels: app.favoriteChannels) { ch, list in play(ch, in: list) }
+            } else {
+                NowList(items: app.onNow(genre: genre)) { ch, list in play(ch, in: list) }
+            }
+        }
+        .onAppear { if !chose && !board.isEmpty { genre = Self.scores }; chose = true }
+    }
+
+    private func play(_ ch: Channel, in list: [Channel]) {
+        let i = list.firstIndex(of: ch) ?? 0
+        playback.item = .live(list.isEmpty ? [ch] : list, i)
+    }
+}
+
+struct NowList: View {
+    @EnvironmentObject var app: AppModel
+    let items: [NowItem]
+    let play: (Channel, [Channel]) -> Void
+
+    var body: some View {
+        if items.isEmpty {
+            Text(app.guideState.isEmpty ? "Nothing in the guide for this right now." : "Waiting for the guide…")
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 520), spacing: 40)], spacing: 40) {
+                    ForEach(items) { it in
+                        Button { play(it.channel, items.map(\.channel)) } label: { NowCard(item: it) }
+                            .buttonStyle(.card)
+                    }
+                }
+                .padding(.horizontal, 60).padding(.vertical, 30)
+            }
+        }
+    }
+}
+
+struct NowCard: View {
+    let item: NowItem
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 16) {
+                Logo(url: item.channel.logo).frame(width: 90, height: 50)
+                Text(item.channel.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                if item.game?.state == "in" { Text("LIVE").font(.caption2).bold().padding(.horizontal, 8).background(.red, in: Capsule()) }
+            }
+            Text(item.title).font(compact ? .callout : .headline).lineLimit(2)
+            if let g = item.game, !g.detail.isEmpty || g.away != nil {
+                Text([g.detail, g.away.map { "\($0.score)–\(g.home?.score ?? "")" } ?? ""].filter { !$0.isEmpty && $0 != "–" }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("until \(item.now.stop.formatted(date: .omitted, time: .shortened))\(item.next.map { "  ·  next \($0.title)" } ?? "")")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            ProgressView(value: item.now.progress)
+        }
+        .padding(24)
+        .frame(width: compact ? 420 : nil, height: compact ? 210 : 230, alignment: .topLeading)
+    }
+}
+
+struct ScoreGrid: View {
+    let board: [ScoreRow]
+    let play: (Channel) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 520), spacing: 40)], spacing: 40) {
+                ForEach(board) { row in
+                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
+                        .buttonStyle(.card)
+                }
+            }
+            .padding(.horizontal, 60).padding(.vertical, 30)
+        }
+    }
+}
+
+struct GameTile: View {
+    let game: Game
+    let channel: Channel
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if game.leaders.isEmpty, let a = game.away, let h = game.home {
+                side(a, ahead: lead(a, h))
+                side(h, ahead: lead(h, a))
+            } else {
+                Text(game.title).font(.headline).lineLimit(1)
+                ForEach(Array(game.leaders.enumerated()), id: \.offset) { _, p in
+                    HStack { Text(p.0).frame(width: 50, alignment: .leading); Text(p.1).lineLimit(1); Spacer(); Text(p.2).bold() }.font(.caption)
+                }
+            }
+            HStack(spacing: 12) {
+                Text(game.period).font(.caption).bold().foregroundStyle(game.when == .live ? .red : .secondary)
+                Spacer()
+                Logo(url: channel.logo).frame(width: 60, height: 34)
+                Text(channel.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(24)
+        .frame(width: compact ? 420 : nil, height: compact ? 210 : 230, alignment: .topLeading)
+    }
+
+    private func lead(_ a: Team, _ b: Team) -> Bool {
+        if a.won { return true }
+        guard game.when == .live || game.when == .final, let x = Int(a.score), let y = Int(b.score) else { return false }
+        return x > y
+    }
+
+    private func side(_ t: Team, ahead: Bool) -> some View {
+        HStack(spacing: 14) {
+            AsyncImage(url: t.logo) { $0.resizable().scaledToFit() } placeholder: { Color.clear }.frame(width: 44, height: 44)
+            Text((t.rank > 0 ? "\(t.rank) " : "") + t.name).font(.headline).fontWeight(ahead ? .heavy : .regular).lineLimit(1)
+            Spacer()
+            Text(t.score).font(.title3).fontWeight(ahead ? .heavy : .regular).monospacedDigit()
+        }
+    }
+}
+
+// A plain list of channels with now / next (favourites, a provider folder)
+struct ChannelList: View {
+    @EnvironmentObject var app: AppModel
+    let channels: [Channel]
+    let play: (Channel, [Channel]) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 12) {
+                ForEach(channels) { ch in
+                    Button { play(ch, channels) } label: { ChannelRow(channel: ch, favorite: app.isFavorite(ch)) }
+                        .onAppear { if app.programmes(ch).isEmpty { app.epg.want(ch, client: app.client) } }
+                }
+            }
+            .padding(.horizontal, 60).padding(.vertical, 20)
+        }
+    }
+}
+
+// ---------- Settings: profile, playlist, unlink ----------
+struct SettingsView: View {
+    @EnvironmentObject var app: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                if !app.accountName.isEmpty {
+                    Text("Signed in as \(app.accountName)").font(.headline)
+                }
+                Text("Profile").font(.title3).bold()
+                if app.profiles.count > 1 {
+                    ForEach(app.profiles) { p in
+                        Button { Task { await app.switchProfile(token: p.token, name: p.name) } } label: {
+                            HStack { Text(p.name); Spacer(); if p.name == app.profileName { Image(systemName: "checkmark") } }
+                        }
+                    }
+                } else {
+                    Text(app.profileName).foregroundStyle(.secondary)
+                }
+                if app.playlists.count > 1 {
+                    Text("Playlist").font(.title3).bold()
+                    ForEach(app.playlists) { p in
+                        Button { Task { await app.open(p) } } label: {
+                            HStack { Text(p.name); Spacer(); if p == app.playlist { Image(systemName: "checkmark") } }
+                        }
+                    }
+                }
+                Button("Reload channels and guide") { if let p = app.playlist { Task { await app.open(p) } } }
+                Button("Unlink this Apple TV", role: .destructive) { app.unlink() }
+                Text("Tuner for Apple TV \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 1000, alignment: .leading)
+            .padding(60)
+        }
+    }
+}
