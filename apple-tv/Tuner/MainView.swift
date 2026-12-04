@@ -298,13 +298,15 @@ struct ScoreGrid: View {
                                 Text(sport)
                             }
                             .font(.title3).bold().id(sport)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 30)], spacing: 40) {
                                 ForEach(board.filter { $0.game.league == sport }) { row in
                                     Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
                                         .buttonStyle(.card)
                                         .focused($tile, equals: row.id)
                                 }
                             }
+                            // Room for a focused tile to grow without touching the heading above or the next league's
+                            .padding(.top, 6).padding(.bottom, 30)
                         }
                     }
                     .padding(.leading, sports.count > 1 ? 20 : 60).padding(.trailing, 60).padding(.vertical, 30)
@@ -360,8 +362,10 @@ struct GameTile: View {
 
     private func side(_ t: Team, ahead: Bool) -> some View {
         HStack(spacing: 14) {
-            AsyncImage(url: t.logo) { $0.resizable().scaledToFit() } placeholder: { Color.clear }.frame(width: 44, height: 44)
+            AsyncImage(url: t.logo) { $0.resizable().scaledToFit() } placeholder: { Color.clear }.frame(width: 40, height: 40)
+            // Long names ("12 Notre Dame", "Golden Knights") shrink a little rather than end in "…"
             Text((t.rank > 0 ? "\(t.rank) " : "") + t.name).font(.headline).fontWeight(ahead ? .heavy : .regular).lineLimit(1)
+                .minimumScaleFactor(0.7)
             Spacer()
             Text(t.score).font(.title3).fontWeight(ahead ? .heavy : .regular).monospacedDigit()
         }

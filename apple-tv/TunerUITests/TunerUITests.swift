@@ -142,7 +142,7 @@ final class TunerUITests: XCTestCase {
         for _ in 0..<8 { remote.press(.left) }
         sleep(3)
         // Every tile on the board, game and channel, in one read
-        for b in app.buttons.allElementsBoundByIndex where b.label.contains(", ") {
+        for b in app.buttons.allElementsBoundByIndex where b.label.contains(", ") || b.label.contains("Scoreboard") {
             print("TUNER: tile \(b.label)")
         }
         note("board")
