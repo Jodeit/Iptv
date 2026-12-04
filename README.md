@@ -195,7 +195,7 @@ across your devices: TV, phone, laptop, headset. To set it up:
 
 1. On one device, create a profile (e.g. "Living room"). It starts with what's already on that device.
 2. Tap **Link a device**. That shows an 8-character code, valid for 10 minutes and usable once.
-3. On the other device, open **Sync → Link this device** and enter the code.
+3. On the other device, open **Sync → Link a TV or another device** and enter the code.
 
 **Linking a TV:** the TV app has no setup forms. A TV with no playlist shows a setup screen; on your phone open the app,
 go to **Sync → Link a TV** and tap the TV (it appears there, or as a banner, when the phone and TV share a Wi-Fi network;
