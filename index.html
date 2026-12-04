@@ -324,7 +324,7 @@
         <button id="pfLink" class="btn">Link a device</button>
       </div>
       <div id="pfCodeBox" class="code-box hidden">
-        <div class="muted small">On the other device, open <b>Sync → Link this device</b> and enter:</div>
+        <div class="muted small">On the other device, open <b>Sync → Link a TV or another device</b> and enter:</div>
         <div id="pfCode" class="code"></div>
         <div id="pfCodeTimer" class="muted small"></div>
       </div>
@@ -332,19 +332,13 @@
       <h3>Profiles on this device</h3>
       <ul id="pfList" class="profile-list"></ul>
 
-      <h3>Link this device</h3>
-      <div class="row">
-        <input id="pfClaimCode" type="text" placeholder="8-character code" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false">
-        <button id="pfClaim" class="btn">Link</button>
-      </div>
-
-      <h3>Link a TV</h3>
+      <h3>Link a TV or another device</h3>
       <ul id="pfTvList" class="profile-list"></ul>
-      <p id="pfTvNone" class="muted small">No TV found on this Wi-Fi yet. Open Tuner on the TV and it will show up here.
-        If it doesn’t (guest network, mobile data), enter the code on the TV’s screen:</p>
+      <p id="pfTvNone" class="muted small">No TV found on this Wi-Fi yet. Open Tuner on the TV and it will show up here.</p>
+      <p class="muted small">Or type the 8-character code shown on the TV (or on your other device under “Link a device”):</p>
       <div class="row">
-        <input id="pfTvCode" type="text" placeholder="Code on the TV" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false">
-        <button id="pfTvLink" class="btn">Link TV</button>
+        <input id="pfClaimCode" type="text" placeholder="Code, e.g. AB12 CD34" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button id="pfClaim" class="btn">Link</button>
       </div>
 
       <h3>New profile</h3>

@@ -2104,10 +2104,21 @@ $('pfCreate').onclick = () => busy($('pfCreate'), async () => {
   toast(`Profile “${name}” created. Use Sync → “Link a device” to add it to your other devices.`);
 });
 $('pfNewName').onkeydown = (e) => { if (e.key === 'Enter') $('pfCreate').click(); };
+// One box for every code: a TV's (this device sends it a profile) or another device's "Link a device" code (this
+// device joins that profile). A TV's code is checked first, since it's the one people usually have in front of them.
 $('pfClaim').onclick = () => busy($('pfClaim'), async () => {
   const code = $('pfClaimCode').value.trim();
-  if (!code) return toast('Enter the code shown on your other device', true);
-  const name = await profiles.claim(code);
+  if (!code) return toast('Enter the code shown on the TV or your other device', true);
+  if (await profiles.tvWaiting(code)) {
+    await linkTv(code);
+    $('pfClaimCode').value = '';
+    return;
+  }
+  let name;
+  try { name = await profiles.claim(code); } catch (e) {
+    if (/wasn’t found/.test(e.message)) throw new Error('No TV or device is showing that code. Check it, or get a fresh one: codes last 10 minutes.');
+    throw e;
+  }
   $('pfClaimCode').value = '';
   toast(`This device is now linked to “${name}”`);
 });
@@ -2207,13 +2218,6 @@ async function refreshTvs() {
 }
 $('tvBannerLink').onclick = () => busy($('tvBannerLink'), () => linkTv($('tvBanner').dataset.code));
 $('tvBannerX').onclick = () => { scannedTv = ''; for (const c of nearbyTvs) tvDismissed.add(c); renderTvs(); };
-$('pfTvLink').onclick = () => busy($('pfTvLink'), async () => {
-  const code = $('pfTvCode').value.trim();
-  if (!code) return toast('Enter the code shown on the TV', true);
-  await linkTv(code);
-  $('pfTvCode').value = '';
-});
-$('pfTvCode').onkeydown = (e) => { if (e.key === 'Enter') $('pfTvLink').click(); };
 if (scannedTv) renderTvs(); // show the prompt straight away, before the nearby-TV lookup
 document.querySelector('.tab[data-tab="profile"]').addEventListener('click', refreshTvs);
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshTvs(); });

@@ -453,6 +453,13 @@ export class Profiles {
     try { fetch(new URL(`tv/${code}`, this.apiBase()), { method: 'DELETE', keepalive: true }).catch(() => {}); } catch { /* leaving anyway */ }
   }
 
+  // Whether a TV is waiting with this code (so one "enter a code" box can tell a TV's code from another device's)
+  async tvWaiting(code) {
+    const clean = String(code).toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (clean.length !== 8) return false;
+    try { const r = await this.api(`tv/${clean}`); return r.ok && !!r.data?.pub; } catch { return false; }
+  }
+
   // Phone side: codes of TVs on the same network (same public IP) waiting to be linked.
   async tvNearby() {
     const r = await this.api('tv');
