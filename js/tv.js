@@ -1546,11 +1546,53 @@ function initTV() {
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
     if (!actions.children.length) actions.remove();
     paintSync();
-    // Adding one: right here, under the list. The free sources are only offered until there is a playlist.
+    // Adding one, set out like a TV's setup screen: the kinds of source on the left, the form for the one picked in the
+    // middle, and this device on the right with a code to scan, since typing a link is quicker on a phone.
+    // The free sources are only offered until there is a playlist.
     bodyEl.append(el('h3', 'set-add-title', n ? 'Add a playlist' : 'Add your first playlist'));
-    if (!WEB) bodyEl.append(el('p', 'tvh-note', `Typing a link is quicker on your phone: open <b>${esc(host)}</b>, then Settings → Playlists. It shows up here within a minute.`));
     $('sgQuick').hidden = n > 0;
-    bodyEl.append($('sgAdd'));
+    const kinds = [
+      ['xtream', 'Xtream Codes', 'Server, username, password'],
+      ['link', 'Playlist link', 'An M3U or M3U8 address'],
+      ...(WEB ? [['file', 'Open a file', 'An .m3u saved on this device']] : []),
+      ...(n ? [] : [['free', 'Free channels', 'Try it with no playlist']]),
+    ];
+    if (!kinds.some(([k]) => k === plSrc)) plSrc = kinds[0][0];
+    const wrap = el('div', 'pl-setup');
+    wrap.innerHTML = `<nav class="pl-types">${kinds.map(([k, t, d]) => `<button class="pl-type${k === plSrc ? ' on' : ''}" data-src="${k}"><b>${esc(t)}</b><small>${esc(d)}</small></button>`).join('')}</nav>
+      <div class="pl-form"></div>
+      <aside class="pl-device"></aside>`;
+    const form = wrap.querySelector('.pl-form'), add = $('sgAdd');
+    add.dataset.src = plSrc;
+    form.append(add);
+    const pick = (b) => {
+      if (plSrc === b.dataset.src) return;
+      plSrc = add.dataset.src = b.dataset.src;
+      for (const x of wrap.querySelectorAll('.pl-type')) x.classList.toggle('on', x === b);
+    };
+    for (const b of wrap.querySelectorAll('.pl-type')) { b.onclick = () => pick(b); b.addEventListener('focus', () => { if (!WEB) pick(b); }); }
+    paintDevicePanel(wrap.querySelector('.pl-device'));
+    bodyEl.append(wrap);
+  }
+  let plSrc = 'xtream';
+  // "Your device": who it belongs to, a code to scan to carry on from a phone, and a way to fetch what was added there.
+  function paintDevicePanel(box) {
+    const p = P(), a = p.active();
+    const url = `${location.origin}/`;
+    box.innerHTML = `<h4>${WEB ? 'Your phone' : 'Your device'}</h4>
+      <div class="pl-qr" aria-hidden="true"></div>
+      <p>${WEB ? 'Scan to open Tuner on your phone' : `Open <b>${esc(host)}</b> on your phone, or scan, to add and manage playlists`}</p>
+      <dl><dt>Profile</dt><dd>${a ? esc(a.name) : WEB ? 'This device only' : 'Not linked to a phone'}</dd>
+        ${a ? `<dt>Profile ID</dt><dd>${esc(a.id.slice(0, 4).toUpperCase())}-${esc(a.id.slice(4, 8).toUpperCase())}</dd>` : ''}
+        <dt>Playlists</dt><dd>${p.doc.playlists.length}</dd></dl>
+      <button class="btn pl-sync">${a ? '↻ Sync now' : WEB ? 'Make a profile' : 'Link a phone'}</button>
+      <small>${a ? 'Added one on your phone? It shows up within a minute, or press Sync now.' : WEB ? 'A profile shares your playlists with your TVs.' : 'Linking shares your phone’s playlists with this TV.'}</small>`;
+    box.querySelector('.pl-sync').onclick = () => {
+      if (a) { P().sync(); paintSync(); T().toast('Syncing…'); return; }
+      if (WEB) { openSettingsSection('account'); return; }
+      dismissed = false; closeHome(); runSetup();
+    };
+    import('./qr.js').then(({ styledQr }) => { const q = box.querySelector('.pl-qr'); if (q) q.innerHTML = styledQr(url); }).catch(() => box.querySelector('.pl-qr')?.remove());
   }
 
   // A playlist finished loading from Settings: say so and land on its channels.
