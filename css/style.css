@@ -881,6 +881,8 @@ html.tv .tvh-row.game img.tl, html.tv .tvh-row.game i.tl { width: 36px; height: 
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5h18l-7 8.5V19l-4 2v-7.5z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5h18l-7 8.5V19l-4 2v-7.5z'/%3E%3C/svg%3E") center / contain no-repeat; }
 .tvh-main.drawer-still .tvh-chips, .tvh-main.drawer-still .tvh-chips > * { transition: none; }
+/* Three panes (guide, mini player on the right): an open category column takes less, so the channel list keeps its room */
+html.guide-mode:not(.tv-web) .tvh-main:not(.drawer) .tvh-chips { width: 240px; }
 
 /* Scoreboard: three tiles across */
 .tvh-body.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-content: start; padding-right: 20px; }

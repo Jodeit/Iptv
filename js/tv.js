@@ -827,6 +827,7 @@ function initTV() {
     if (tab === 'vod') { renderVodChips(); settleDrawer(); return; }
     if (tab === 'phone') { renderSettingsChips(); return; }
     if (tab !== 'live') return;
+    settleDrawer();
     const add = (k, label, n, current, set) => {
       const b = el('button', `tvh-chip${k === current ? ' on' : ''}`, `<span class="nm">${esc(label)}</span><span class="n">${n}</span>`);
       b.dataset.key = k;
@@ -999,15 +1000,16 @@ function initTV() {
   }
   // Moving right into the list tucks the category column away into a thin drawer; moving left reopens it.
   const mainEl = home.querySelector('.tvh-main');
-  // Movies and Shows keep it tucked away unless you're in it, so the filters don't fold up in front of you as the page opens
-  const drawerWanted = (t) => (tab === 'live' && bodyEl.contains(t)) || (tab === 'vod' && !chipsEl.contains(t));
+  // Live, Movies and Shows keep it tucked away unless you're in it: the list gets the room, and the filters don't fold
+  // up in front of you as the page opens
+  function drawerWanted(t) { return (tab === 'live' || tab === 'vod') && !chipsEl.contains(t); }
   home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', drawerWanted(e.target)); });
-  const settleDrawer = () => { // no sliding when a tab opens straight into it
-    const want = drawerWanted(document.activeElement);
-    if (want === mainEl.classList.contains('drawer')) return;
-    mainEl.classList.add('drawer-still'); mainEl.classList.toggle('drawer', want);
-    requestAnimationFrame(() => requestAnimationFrame(() => mainEl.classList.remove('drawer-still')));
-  };
+  function settleDrawer() { // no sliding when a tab opens straight into it
+    const m = home.querySelector('.tvh-main'), want = drawerWanted(document.activeElement);
+    if (want === m.classList.contains('drawer')) return;
+    m.classList.add('drawer-still'); m.classList.toggle('drawer', want);
+    requestAnimationFrame(() => requestAnimationFrame(() => m.classList.remove('drawer-still')));
+  }
   bodyEl.addEventListener('focusin', (e) => {
     const row = e.target.closest?.('.tvh-row');
     if (row && tab === 'vod') { vodFocusI = +row.dataset.i; return; }
