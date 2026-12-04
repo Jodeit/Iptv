@@ -9,7 +9,7 @@
 //   Setup    shown when no profile/playlist: a phone on the same Wi-Fi sends its profile (js/profiles.js).
 //
 // Remote:  Player: Up opens controls (then Guide on live TV), OK toggles playback, ◀▶ skip 10 s on VOD.
-//          On live TV, ◀ opens the guide and ▼ browses the playing channel's folder.
+//          On live TV, ◀ opens the guide and ▼ the channel list over the picture (with the now / next bar).
 //          Home: arrows move, OK plays, hold OK = favorite, Back returns to the picture.
 //          Back on the picture leaves the app.
 
@@ -51,7 +51,10 @@ function initTV() {
   // ---------- DOM ----------
   const osd = el('div', 'tv-osd hidden');
   osd.id = 'tvOsd';
-  osd.innerHTML = '<img class="osd-logo" alt=""><div class="osd-main"><div class="osd-name"></div><div class="osd-sub"></div><div class="osd-bar"><u></u></div></div><div class="osd-hint"></div>';
+  osd.innerHTML = '<img class="osd-logo" alt=""><div class="osd-main"><div class="osd-ch"></div><div class="osd-name"></div><div class="osd-sub"></div><div class="osd-bar"><u></u></div><div class="osd-times"></div><p class="osd-desc"></p></div><div class="osd-next"></div><div class="osd-hint"></div>';
+  // Quick channel list over the picture (▼ while watching live TV): the playing channel's folder, zapping in place
+  const zap = el('div', 'tv-zap hidden');
+  zap.innerHTML = '<div class="zap-head"></div><div class="zap-list"></div><div class="zap-foot"></div>';
   const home = el('div', 'tv-home hidden');
   home.id = 'tvHome';
   home.innerHTML = '<div class="tvh-panel"><div class="tvh-tabs"></div><div class="tvh-main"><div class="tvh-chips"></div><div class="tvh-body"></div></div><div class="tvh-info hidden"></div></div>';
@@ -62,7 +65,7 @@ function initTV() {
   detail.id = 'tvDetail';
   const controls = el('div', 'tv-controls hidden');
   controls.id = 'tvControls';
-  document.body.append(osd, home, setup, detail, controls);
+  document.body.append(osd, zap, home, setup, detail, controls);
   // Settings: the classic drawer's controls (index.html, wired up by js/main.js) are moved, group by group, into the
   // Settings tab, so there is one settings page instead of a menu that opened another one. A group waits here,
   // hidden but still in the document (main.js looks its controls up by id), while its section isn't showing.
@@ -396,35 +399,52 @@ function initTV() {
     return series ? { title: series, sub: name } : { title: T().vod.title(c).title || stripLang(c.name), sub: '' };
   }
   function paintOsd() {
-    const o = O(), c = o.state.current;
+    const o = O(), cur = o.state.current;
+    const c = zapOpen() ? zapList[zapI] : cur;
     if (!c) return;
     const v = T().video, live = kindOf(c) === 'live';
     const logo = osd.querySelector('.osd-logo');
     if (c.logo) { logo.referrerPolicy = 'no-referrer'; if (logo.getAttribute('src') !== c.logo) logo.src = c.logo; } else logo.removeAttribute('src');
     const lab = playLabels(c);
-    osd.querySelector('.osd-name').textContent = lab.title;
-    let sub = c.group || '', pct = null;
+    const q = (k) => osd.querySelector(k);
+    let name = lab.title, sub = c.group || '', pct = null, chLine = '', times = '', desc = '', next = '';
     if (live) {
-      const nn = T().guide.nowNext(c);
-      if (nn?.now) {
-        sub = `${nn.now.title}  ·  until ${fmtClock(nn.now.stop)}${nn.next ? `  ·  next ${nn.next.title}` : ''}`;
-        pct = ((Date.now() - nn.now.start) / (nn.now.stop - nn.now.start)) * 100;
-      }
+      const now = Date.now();
+      const sched = scheduleFor(T().guide.programmes(c), now, { before: 0, max: 4 });
+      const p = sched[0]?.live ? sched[0].p : null;
+      chLine = `${c.num ? `${c.num}  ·  ` : ''}${lab.title}${cur && c !== cur && c.id !== cur.id ? '' : '  ·  ▶ Playing'}`;
+      if (p) {
+        name = p.title;
+        sub = leftText(p, now);
+        pct = progressOf(p, now) * 100;
+        times = `<span>${esc(fmtClock(p.start))}</span><span>${esc(fmtClock(p.stop))}</span>`;
+        desc = p.desc && p.desc.length > 3 ? p.desc : '';
+      } else { name = lab.title; chLine = c.num ? String(c.num) : ''; sub = c.group || 'No programme guide for this channel'; }
+      const ups = sched.filter((x) => !x.live).slice(0, 3);
+      if (ups.length) next = `<b>Next</b>${ups.map((x) => `<div><span>${esc(fmtClock(x.p.start))}</span>${esc(x.p.title)}</div>`).join('')}`;
     } else if (Number.isFinite(v.duration) && v.duration > 0) {
       sub = `${lab.sub ? `${lab.sub}  ·  ` : ''}${v.paused ? '⏸ ' : ''}${fmtDur(v.currentTime)} / ${fmtDur(v.duration)}`;
       pct = (v.currentTime / v.duration) * 100;
     }
-    osd.querySelector('.osd-sub').textContent = sub;
-    const bar = osd.querySelector('.osd-bar');
+    q('.osd-ch').textContent = chLine;
+    q('.osd-name').textContent = name;
+    q('.osd-sub').textContent = sub;
+    q('.osd-times').innerHTML = times;
+    q('.osd-desc').textContent = desc;
+    q('.osd-next').innerHTML = next;
+    osd.classList.toggle('rich', live && !!times);
+    const bar = q('.osd-bar');
     bar.classList.toggle('on', pct != null);
     if (pct != null) bar.firstElementChild.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-    osd.querySelector('.osd-hint').textContent = updateReady ? 'Update ready: installs when you pause or leave'
+    q('.osd-hint').textContent = updateReady ? 'Update ready: installs when you pause or leave'
+      : zapOpen() ? 'OK watch     ▶ full guide     ◀ close'
       : QB ? (live ? 'Trigger or stick: guide' : 'Trigger: controls  ·  Stick ◀▶: skip 10 s')
-      : live ? '▲▼ browse     ◀ guide     OK controls' : '◀ ▶ skip     OK controls';
+      : live ? '▼ channels     ◀ guide     ▲ controls' : '◀ ▶ skip     OK controls';
   }
   function showOsd(ms = 4500) {
     if (!O()?.state.current || screen() !== 'player') return;
     paintOsd();
+    if (zapOpen()) ms = 1e9; // stays while the list is open
     osd.classList.remove('hidden');
     clearTimeout(osdTimer);
     clearInterval(osdTick);
@@ -432,6 +452,71 @@ function initTV() {
     osdTimer = setTimeout(hideOsd, ms);
   }
   function hideOsd() { osd.classList.add('hidden'); clearInterval(osdTick); }
+
+  // ---------- Channel list over the picture ----------
+  // ▼ while watching live TV: the playing channel's folder down the left, the highlighted channel's now / next along
+  // the bottom. ▲▼ move (nothing is tuned until OK), OK watches it with the list still open, ▶ opens the full
+  // guide, ◀ or Back closes. It closes by itself after a few idle seconds.
+  let zapList = [], zapI = 0, zapTimer = 0;
+  const zapOpen = () => !zap.classList.contains('hidden');
+  const zapIdle = () => { clearTimeout(zapTimer); zapTimer = setTimeout(closeZap, 9000); };
+  function openZap(step = 0) {
+    const cur = O()?.state.current;
+    if (!cur || kindOf(cur) !== 'live') return false;
+    const all = liveAll();
+    zapList = cur.group ? all.filter((c) => c.group === cur.group) : all;
+    let i = zapList.indexOf(cur);
+    if (i < 0) { zapList = all; i = Math.max(0, all.findIndex((c) => c.id === cur.id)); }
+    if (!zapList.length) return false;
+    zapI = (i + step + zapList.length) % zapList.length;
+    zap.querySelector('.zap-head').textContent = cur.group ? cleanName(cur.group) : 'All channels';
+    zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   ▶ guide';
+    zap.classList.remove('hidden');
+    html.classList.add('zap-open');
+    paintZap();
+    showOsd();
+    zapIdle();
+    return true;
+  }
+  function closeZap() {
+    if (!zapOpen()) return;
+    clearTimeout(zapTimer);
+    zap.classList.add('hidden');
+    html.classList.remove('zap-open');
+    hideOsd();
+  }
+  function zapMove(d) {
+    const n = zapList.length;
+    if (!n) return;
+    zapI = (zapI + d + n) % n;
+    T().guide.nowNext(zapList[zapI]); // asks for its schedule if it isn't known yet
+    for (let k = 1; k <= 3; k++) T().guide.request?.(zapList[(zapI + d * k + n) % n]);
+    paintZap(); paintOsd(); zapIdle();
+  }
+  function zapPick(i = zapI) {
+    zapI = i;
+    const ch = zapList[zapI], cur = O().state.current;
+    if (!ch) return;
+    if (cur && (ch === cur || ch.id === cur.id) && html.classList.contains('tv-picture')) { closeZap(); return; }
+    T().play(ch);
+    paintZap(); paintOsd(); zapIdle();
+  }
+  function paintZap() {
+    const fit = Math.floor((zap.querySelector('.zap-list').clientHeight || 480) / 56); // as many rows as fit
+    const n = zapList.length, cur = O().state.current, ROWS = Math.min(n, Math.max(3, fit));
+    const first = n <= ROWS ? 0 : zapI - Math.floor((ROWS - 1) / 2);
+    const rows = [];
+    for (let k = 0; k < ROWS; k++) {
+      const i = ((first + k) % n + n) % n, ch = zapList[i];
+      const nn = T().guide.peek(ch);
+      const on = i === zapI, playing = !!cur && (ch === cur || ch.id === cur.id);
+      rows.push(`<button class="zap-row${on ? ' on' : ''}${playing ? ' playing' : ''}" data-i="${i}" tabindex="-1"><span class="zn">${esc(ch.num ?? '')}</span><span class="zt"><b>${esc(ch.clean || cleanName(ch.name))}</b>${nn?.now ? `<small>${esc(nn.now.title)}</small>` : ''}</span>${T().isFav(ch.id) ? '<i>★</i>' : ''}${playing ? '<em>▶</em>' : ''}</button>`);
+    }
+    zap.querySelector('.zap-list').innerHTML = rows.join('');
+    zap.classList.toggle('wraps', n > ROWS);
+  }
+  zap.addEventListener('click', (e) => { const r = e.target.closest('.zap-row'); if (r) zapPick(+r.dataset.i); });
+  setInterval(() => { if (zapOpen()) paintZap(); }, 3000); // guide lines fill in as they arrive
   // A different channel started: say what it is.
   let lastShown = null;
   setInterval(() => {
@@ -1478,6 +1563,7 @@ function initTV() {
   function openHome(opts = {}) {
     if (screen() === 'setup') return;
     menuViaBack = false;
+    closeZap();
     hideOsd();
     guideSession = (!WEB || QB) && !opts.menu && document.documentElement.classList.contains('tv-picture') && !!O().state.current; // the picture window is for the guide, not the main menu
     // From the picture you get the live guide; coming back from a title's page you stay where you were (Movies / Shows)
@@ -2042,6 +2128,7 @@ function initTV() {
   function openControls() {
     const c = O().state.current;
     if (!c) { openHome(); return; }
+    closeZap();
     hideOsd();
     controlsMenu = '';
     controls.classList.remove('hidden');
@@ -2573,6 +2660,7 @@ function initTV() {
       closeHome();
       return true;
     }
+    if (s === 'player' && zapOpen()) { closeZap(); return true; }
     if (s === 'player') { openHome({ menu: true }); menuViaBack = true; return true; } // Back while watching opens the main menu (◀ opens the guide)
     return false;
   }
@@ -2632,6 +2720,14 @@ function initTV() {
     }
     // The picture.
     const vod = isVod();
+    if (zapOpen()) {
+      const k = e.key;
+      if (k === 'ArrowUp' || k === 'ChannelUp') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(-1); return; }
+      if (k === 'ArrowDown' || k === 'ChannelDown') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(1); return; }
+      if (k === 'ArrowLeft') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); return; }
+      if (k === 'ArrowRight') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
+      if (k === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) zapPick(); return; }
+    }
     switch (e.key) {
       // ▲ opens the controls; ▼ browses the playing channel's list. Channel buttons still zap directly.
       case 'ArrowUp':
@@ -2640,7 +2736,7 @@ function initTV() {
         break;
       case 'ArrowDown':
         e.preventDefault(); e.stopImmediatePropagation();
-        if (vod) showOsd(); else openHome({ browse: 1 });
+        if (vod) showOsd(); else if (!openZap(1)) openHome({ browse: 1 });
         break;
       case 'ChannelUp':
         e.preventDefault(); e.stopImmediatePropagation();
@@ -2783,6 +2879,26 @@ function initTV() {
       else if (!nativeAppleControls && screen() === 'player' && O().state.current) openControls();
     });
     controls.addEventListener('click', (e) => { if (e.target === controls) goBack(); }); // tap outside the bar
+    // Swipe up or down on the picture (or scroll over it) for the channel list; again to move through it
+    let swipeY = null;
+    $('flatStage')?.addEventListener('touchstart', (e) => { swipeY = screen() === 'player' ? e.touches[0].clientY : null; }, { passive: true });
+    $('flatStage')?.addEventListener('touchend', (e) => {
+      if (swipeY == null) return;
+      const dy = e.changedTouches[0].clientY - swipeY;
+      swipeY = null;
+      if (Math.abs(dy) < 50 || isVod()) return;
+      const d = dy < 0 ? 1 : -1;
+      if (zapOpen()) zapMove(d); else openZap(d);
+    }, { passive: true });
+    let wheelAt = 0;
+    if (!QB) $('flatStage')?.addEventListener('wheel', (e) => {
+      if (screen() !== 'player' || isVod() || Math.abs(e.deltaY) < 4) return;
+      e.preventDefault();
+      if (Date.now() - wheelAt < 160) return;
+      wheelAt = Date.now();
+      const d = e.deltaY > 0 ? 1 : -1;
+      if (zapOpen()) zapMove(d); else openZap(d);
+    }, { passive: false });
     detail.addEventListener('click', (e) => { if (e.target === detail) goBack(); });
   }
 
@@ -2816,7 +2932,7 @@ function initTV() {
         e.preventDefault();
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
         if (isVod()) { if (stickReady(300)) seekBy((vertical ? -dy : dx) > 0 ? 10 : -10); }
-        else if (vertical) { if (stickReady(500)) openHome({ browse: dy < 0 ? -1 : 1 }); }
+        else if (vertical) { if (zapOpen()) { if (stickReady(170)) zapMove(dy < 0 ? -1 : 1); } else if (stickReady(500) && !openZap(dy < 0 ? -1 : 1)) openHome({ browse: dy < 0 ? -1 : 1 }); }
         else if (stickReady(500)) showOsd();
         return;
       }
