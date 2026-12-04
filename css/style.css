@@ -1333,3 +1333,47 @@ html.see-through .tv-detail { inset: 24px; border-radius: 28px; background: line
 html.see-through.tv-booting body::before { background: url("../img/tuna.svg") center / min(34vw, 320px) auto no-repeat; }
 .set-seethrough, .set-resume { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-width: 760px; }
 .tvh-wall-setting[hidden] { display: none; }
+
+/* Trending hero on Movies and Shows: a backdrop banner across the top of the poster grid */
+.tvh-hero {
+  grid-column: 1 / -1; position: relative; display: block; width: 100%; height: clamp(230px, 38vh, 420px); margin: 0 0 6px;
+  padding: 0; border: 3px solid transparent; border-radius: 18px; overflow: hidden; text-align: left; cursor: pointer;
+  background: #1b1610; color: #fffaf0; box-shadow: 0 14px 30px -14px rgba(40,30,12,.6);
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+html.tv .tvh-hero:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 4px rgba(255,250,240,.9), 0 18px 36px -12px rgba(40,30,12,.7); transform: scale(1.005); }
+.tvh-hero .hero-art, .tvh-hero .hero-art i, .tvh-hero .hero-shade { position: absolute; inset: 0; }
+.tvh-hero .hero-art i { background: center 22% / cover no-repeat; opacity: 0; transition: opacity .8s ease; }
+.tvh-hero .hero-art i.on { opacity: 1; }
+.tvh-hero .hero-shade {
+  background: linear-gradient(90deg, rgba(16,12,6,.92) 0%, rgba(16,12,6,.72) 34%, rgba(16,12,6,.1) 68%, rgba(16,12,6,0) 100%),
+    linear-gradient(0deg, rgba(16,12,6,.55) 0%, rgba(16,12,6,0) 40%);
+}
+.tvh-hero .hero-info { position: absolute; left: 30px; bottom: 26px; width: min(48%, 520px); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; animation: hero-in .5s ease; }
+@keyframes hero-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.tvh-hero .hero-kicker { font-size: 13px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #e8c987; }
+.tvh-hero .hero-logo { display: block; max-width: 100%; max-height: 92px; width: auto; height: auto; object-fit: contain; object-position: left bottom;
+  background: none !important; padding: 0 !important; box-shadow: none !important; border-radius: 0 !important; filter: drop-shadow(0 2px 8px rgba(0,0,0,.6)); }
+.tvh-hero .hero-title { font-size: clamp(26px, 3.2vw, 40px); line-height: 1.05; font-weight: 800; text-shadow: 0 2px 10px rgba(0,0,0,.6); }
+.tvh-hero .hero-meta { font-size: 15px; font-weight: 600; color: rgba(255,250,240,.86); }
+.tvh-hero .hero-meta em { font-style: normal; margin: 0 7px; opacity: .6; }
+.tvh-hero .hero-plot { font-size: 15px; line-height: 1.35; color: rgba(255,250,240,.82); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tvh-hero .hero-go { margin-top: 4px; padding: 8px 18px; border-radius: 999px; background: #fffaf0; color: #1b1610; font-size: 15px; font-weight: 800; }
+.tvh-hero .hero-go::before { content: '▶'; margin-right: 8px; font-size: 12px; }
+.tvh-hero .hero-go small { font-weight: 600; opacity: .55; }
+.tvh-hero .hero-dots { position: absolute; right: 22px; bottom: 20px; display: flex; gap: 7px; }
+.tvh-hero .hero-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,250,240,.45); transition: width .3s, background .3s; }
+.tvh-hero .hero-dots i.on { width: 24px; border-radius: 4px; background: #fffaf0; }
+.tvh-hero .hero-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
+  font-size: 30px; line-height: 1; color: #fffaf0; background: rgba(16,12,6,.45); opacity: 0; transition: opacity .2s; }
+.tvh-hero .hero-nav.prev { left: 10px; } .tvh-hero .hero-nav.next { right: 10px; }
+.tvh-hero:hover .hero-nav { opacity: 1; }
+@media (hover: none) { .tvh-hero .hero-nav { display: none; } }
+@media (max-width: 700px) {
+  .tvh-hero { height: 300px; }
+  .tvh-hero .hero-info { left: 16px; right: 16px; bottom: 34px; width: auto; }
+  .tvh-hero .hero-plot { -webkit-line-clamp: 2; font-size: 14px; }
+  .tvh-hero .hero-shade { background: linear-gradient(0deg, rgba(16,12,6,.94) 0%, rgba(16,12,6,.7) 45%, rgba(16,12,6,.05) 80%); }
+  .tvh-hero .hero-dots { left: 16px; right: auto; bottom: 14px; }
+}
+html.headset .tvh-hero .hero-nav { opacity: 1; }

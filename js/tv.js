@@ -1339,6 +1339,7 @@ function initTV() {
         while (shown <= i && shown < listCache.length) addRows();
         row = bodyEl.querySelector(`.tvh-row[data-i="${Math.max(0, Math.min(listCache.length - 1, i))}"]`) || row;
       }
+      if (heroRestore) { heroRestore = false; if (tab === 'vod') row = bodyEl.querySelector('.tvh-hero') || row; }
       (row || (tab === 'search' ? bodyEl.querySelector('.tvh-search-input') : bodyEl.querySelector('button')) || tabsEl.querySelector('.tvh-tab[data-tab="live"]') || tabsEl.querySelector('.tvh-tab'))?.focus();
       row?.scrollIntoView({ block: 'center' });
     });
@@ -1642,6 +1643,7 @@ function initTV() {
     const inGrid = bodyEl.contains(document.activeElement) && bodyEl.querySelector('.tvh-row:not(.skel)');
     if (!chipsEl.contains(document.activeElement) && (final || idx.done % 2 === 1 || idx.done === idx.total)) renderVodChips();
     if (final && vodF.age) fetchAges();
+    if (final && inGrid) mountHero();
     if (!inGrid) {
       const onSkeleton = document.activeElement?.classList.contains('skel'); // you pressed ▼ before anything had loaded
       renderVodList();
@@ -1654,6 +1656,100 @@ function initTV() {
     const have = new Set(listCache.map((x) => x.id)), add = fresh.filter((x) => vodPass(x) && !have.has(x.id));
     if (add.length) { const wasAll = shown >= listCache.length; listCache.push(...add); if (wasAll) addRows(); }
   }
+  // ---------- Trending hero ----------
+  // A wide banner on top of Movies and Shows: this week's trending titles on TMDB that your provider has (so picking
+  // one plays it), one at a time, changing every 8 seconds. Needs the TMDB key. On a remote: ◀ ▶ step through them,
+  // OK opens the title, ▼ goes down to the posters. On touch: tap to open, swipe or tap the dots to step.
+  const HERO_MS = 8000;
+  const heroCache = { movie: null, series: null }; // kind → { n, slides }
+  let heroLoading = '', heroTimer = 0, heroRestore = false;
+  const heroWanted = () => tab === 'vod' && !vodTag[vodKind] && !!T().vod.trending && T().vod.hasMeta();
+  // Puts the banner on top of the grid if its titles are known; otherwise looks them up and adds it when they arrive.
+  function mountHero() {
+    if (!heroWanted() || !bodyEl.querySelector('.tvh-row:not(.skel)')) return;
+    const kind = vodKind, idx = vodIndex[kind], items = idx?.items || [];
+    const have = heroCache[kind];
+    if (have?.slides.length && !bodyEl.querySelector('.tvh-hero')) bodyEl.prepend(heroEl(have.slides));
+    // Look up again once the whole catalog is in (more titles to match), not on every folder while it loads
+    const stale = !have || (idx?.state === 'done' && have.n !== items.length);
+    if (!stale || heroLoading === kind || !items.length) return;
+    heroLoading = kind;
+    const n = items.length;
+    T().vod.trending(kind, items).then((slides) => {
+      heroCache[kind] = { n, slides: slides || [] };
+      if (tab !== 'vod' || vodKind !== kind || !heroWanted()) return;
+      const old = bodyEl.querySelector('.tvh-hero');
+      if (!slides?.length) { old?.remove(); return; }
+      const keep = old && old === document.activeElement ? +old.dataset.i : -1;
+      const fresh = heroEl(slides, Math.max(0, keep));
+      if (old) old.replaceWith(fresh); else if (bodyEl.querySelector('.tvh-row:not(.skel)')) bodyEl.prepend(fresh);
+      if (keep >= 0) fresh.focus({ preventScroll: true });
+    }).catch((err) => trace.note?.('Trending banner failed', { error: err.message })).finally(() => { if (heroLoading === kind) heroLoading = ''; });
+  }
+  function heroEl(slides, start = 0) {
+    const h = el('button', 'tvh-hero');
+    h.setAttribute('aria-roledescription', 'carousel');
+    h.innerHTML = `<span class="hero-art">${slides.map(() => '<i></i>').join('')}</span><span class="hero-shade"></span>
+      <span class="hero-info"></span>
+      <span class="hero-dots">${slides.map((_, i) => `<i data-i="${i}"></i>`).join('')}</span>
+      ${WEB ? '<span class="hero-nav prev" aria-label="Previous">‹</span><span class="hero-nav next" aria-label="Next">›</span>' : ''}`;
+    h._slides = slides;
+    h.onclick = () => {
+      if (h._swiped) { h._swiped = false; return; }
+      const s = h._slides[+h.dataset.i];
+      if (!s) return;
+      heroRestore = true;
+      openVod(s.item, null);
+    };
+    for (const d of h.querySelectorAll('.hero-dots i')) d.onclick = (e) => { e.stopPropagation(); heroShow(h, +d.dataset.i); };
+    h.querySelector('.hero-nav.prev')?.addEventListener('click', (e) => { e.stopPropagation(); heroStep(h, -1); });
+    h.querySelector('.hero-nav.next')?.addEventListener('click', (e) => { e.stopPropagation(); heroStep(h, 1); });
+    // Swipe on touch screens
+    let x0 = null;
+    h.addEventListener('pointerdown', (e) => { x0 = e.pointerType === 'mouse' ? null : e.clientX; });
+    h.addEventListener('pointerup', (e) => {
+      if (x0 == null) return;
+      const dx = e.clientX - x0; x0 = null;
+      if (Math.abs(dx) > 50) { h._swiped = true; heroStep(h, dx < 0 ? 1 : -1); setTimeout(() => { h._swiped = false; }, 400); }
+    });
+    heroShow(h, start);
+    return h;
+  }
+  function heroStep(h, d) {
+    const n = h._slides.length;
+    heroShow(h, (+h.dataset.i + d + n) % n);
+  }
+  function heroShow(h, i) {
+    const s = h._slides[i];
+    if (!s) return;
+    h.dataset.i = i;
+    const art = h.querySelectorAll('.hero-art i');
+    art.forEach((a, j) => {
+      // Load this backdrop and the next one only
+      if ((j === i || j === (i + 1) % art.length) && !a.style.backgroundImage) a.style.backgroundImage = `url("${h._slides[j].backdrop}")`;
+      a.classList.toggle('on', j === i);
+    });
+    h.querySelectorAll('.hero-dots i').forEach((d, j) => d.classList.toggle('on', j === i));
+    const p = T().vod.progress(s.item);
+    const meta = [s.year || s.item.year, s.vote ? `★ ${s.vote.toFixed(1)}` : '', s.genres.slice(0, 2).join(', ')].filter(Boolean).map(esc).join('<em>·</em>');
+    const info = h.querySelector('.hero-info');
+    info.innerHTML = `<span class="hero-kicker">#${s.rank} trending this week</span>
+      ${s.logo ? `<img class="hero-logo" alt="${esc(s.title)}" src="${esc(s.logo)}">` : ''}<b class="hero-title"${s.logo ? ' hidden' : ''}>${esc(s.title)}</b>
+      <small class="hero-meta">${meta}</small>
+      <span class="hero-plot">${esc(s.overview)}</span>
+      <span class="hero-go">${p?.d ? 'Resume' : vodKind === 'series' ? 'Watch' : 'Play'}<small>${WEB ? '' : ' · OK'}</small></span>`;
+    const logo = info.querySelector('.hero-logo');
+    if (logo) logo.onerror = () => { logo.remove(); info.querySelector('.hero-title').hidden = false; };
+    h.setAttribute('aria-label', `${s.title}, number ${s.rank} trending this week`);
+    // Restart the clock on every change, so a slide you just picked stays for the full time
+    clearInterval(heroTimer);
+    heroTimer = setInterval(() => {
+      if (!h.isConnected) { clearInterval(heroTimer); return; }
+      if (!isOpen.home() || document.hidden) return;
+      heroStep(h, 1);
+    }, HERO_MS);
+  }
+
   function renderVodList() {
     vodIO.disconnect();
     bodyEl.className = 'tvh-body vod grid posters';
@@ -1674,6 +1770,7 @@ function initTV() {
       const row = bodyEl.querySelector(`.tvh-row[data-i="${i}"]`) || bodyEl.querySelector('.tvh-row');
       row?.focus(); row?.scrollIntoView({ block: 'center' });
     }
+    mountHero();
   }
   function vodCard(item, i) {
     const b = el('button', 'tvh-row movie vod');
@@ -2206,6 +2303,16 @@ function initTV() {
       }
       if (key === 'ArrowUp' && t.classList.contains('tvh-search-input')) { toTabs(); return true; }
     }
+    // The trending banner: ◀ ▶ step through its titles (◀ from the first one opens the categories), ▼ the posters
+    if (t?.classList.contains('tvh-hero')) {
+      if (key === 'ArrowRight') heroStep(t, 1);
+      else if (key === 'ArrowLeft') {
+        if (+t.dataset.i > 0) heroStep(t, -1);
+        else (chipsEl.querySelector('.tvh-chip.on:not(.mode)') || chipsEl.querySelector('.tvh-chip') || tabsEl.querySelector('.tvh-tab.on'))?.focus();
+      } else if (key === 'ArrowUp') toTabs();
+      else if (key === 'ArrowDown') { const r = bodyEl.querySelector('.tvh-row'); r?.focus(); r?.scrollIntoView({ block: 'nearest' }); }
+      return true;
+    }
     if (t?.classList.contains('tvh-row')) {
       const chip = (tab === 'live' || tab === 'vod') && !chipsEl.classList.contains('hidden') ? (chipsEl.querySelector('.tvh-chip.on') || chipsEl.querySelector('.tvh-chip')) : null;
       const grid = bodyEl.classList.contains('grid');
@@ -2222,7 +2329,11 @@ function initTV() {
         const hasTileToRight = grid && [...bodyEl.querySelectorAll('.tvh-row')].some((row) => row !== t && row.offsetTop === t.offsetTop && row.getBoundingClientRect().left > rect.left);
         if (!hasTileToRight && focusGuidePicture(t)) return true;
       }
-      if (key === 'ArrowUp' && (grid ? first.offsetTop === t.offsetTop : first === t)) { toTabs(); return true; }
+      if (key === 'ArrowUp' && (grid ? first.offsetTop === t.offsetTop : first === t)) {
+        const hero = bodyEl.querySelector('.tvh-hero');
+        if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0 }); } else toTabs();
+        return true;
+      }
       if (key === 'ArrowUp' && tab === 'search' && first === t) { bodyEl.querySelector('.tvh-search-input')?.focus(); return true; }
       if (key === 'ArrowDown') {
         moveRepeated(bodyEl, key, e);

@@ -104,7 +104,55 @@ export class Similar {
     cachePut(key, { at: Date.now(), recs });
     return recs;
   }
+
+  // This week's trending titles on TMDB, most trending first, with what the hero banner shows: backdrop, overview,
+  // score, genres. Three pages (60 titles), because a provider only carries some of them. Kept for six hours.
+  async trending(type) {
+    const key = `tmdb-trending:${type}`;
+    const cached = await cacheGet(key);
+    if (cached && Date.now() - cached.at < 6 * 3600000) return cached.list;
+    const list = [];
+    for (const page of [1, 2, 3]) {
+      const d = await this.api(`/trending/${type}/week`, { page: String(page) });
+      for (const r of d.results || []) {
+        if (r.adult) continue;
+        list.push({
+          id: String(r.id), title: r.title || r.name || '', original: r.original_title || r.original_name || '',
+          year: +(r.release_date || r.first_air_date || '').slice(0, 4) || 0,
+          overview: r.overview || '', backdrop: r.backdrop_path || '', poster: r.poster_path || '',
+          vote: Math.round((+r.vote_average || 0) * 10) / 10, genres: (r.genre_ids || []).map((g) => GENRE_NAMES[g]).filter(Boolean),
+        });
+      }
+      if (page >= (d.total_pages || 1)) break;
+    }
+    cachePut(key, { at: Date.now(), list });
+    return list;
+  }
+
+  // The title's logo (its name as artwork), for drawing over a backdrop: an image path, or '' when TMDB has none.
+  async logo({ type, id }) {
+    const key = `tmdb-logo:${type}:${id}`;
+    const cached = await cacheGet(key);
+    if (cached && Date.now() - cached.at < 30 * 86400000) return cached.logo;
+    const d = await this.api(`/${type}/${id}/images`, { include_image_language: 'en,null' });
+    const logos = (d.logos || []).filter((l) => l.file_path && !/\.svg$/i.test(l.file_path));
+    const best = logos.find((l) => l.iso_639_1 === 'en') || logos[0];
+    const logo = best?.file_path || '';
+    cachePut(key, { at: Date.now(), logo });
+    return logo;
+  }
 }
+
+// TMDB's genre ids (movie and TV lists combined; they share ids where they overlap).
+const GENRE_NAMES = {
+  28: 'Action', 12: 'Adventure', 16: 'Animation', 35: 'Comedy', 80: 'Crime', 99: 'Documentary', 18: 'Drama',
+  10751: 'Family', 14: 'Fantasy', 36: 'History', 27: 'Horror', 10402: 'Music', 9648: 'Mystery', 10749: 'Romance',
+  878: 'Science Fiction', 10770: 'TV Movie', 53: 'Thriller', 10752: 'War', 37: 'Western', 10759: 'Action & Adventure',
+  10762: 'Kids', 10763: 'News', 10764: 'Reality', 10765: 'Sci-Fi & Fantasy', 10766: 'Soap', 10767: 'Talk',
+  10768: 'War & Politics',
+};
+
+export const TMDB_IMG = 'https://image.tmdb.org/t/p/';
 
 // "The Lord of the Rings: The Fellowship of the Ring" → "lord of rings fellowship of ring"
 export const normTitle = (s) => String(s).toLowerCase()
@@ -127,21 +175,41 @@ export function indexCatalog(items) {
   return { byTmdb, byTitle, items, size: items.length };
 }
 
+// The provider's title for a TMDB title ({ id, title, original, year }), or undefined: the same TMDB id, else the same
+// name with a year within one (providers often list the release year off by one); without a year on either side
+// the name alone has to do.
+export function matchOne(r, index) {
+  let hit = index.byTmdb.get(String(r.id));
+  if (!hit) {
+    for (const t of [r.title, r.original]) {
+      const cands = t ? index.byTitle.get(normTitle(t)) : null;
+      hit = cands?.find((c) => !r.year || !c.year || Math.abs(c.year - r.year) <= 1)?.it;
+      if (hit) break;
+    }
+  }
+  return hit;
+}
+
+// Trending titles the provider has, in TMDB's order: [{ item, t }] where t is the TMDB entry.
+export function matchTrending(list, index, limit = 10) {
+  const out = [];
+  const used = new Set();
+  for (const t of list) {
+    const item = matchOne(t, index);
+    if (!item || used.has(item.id)) continue;
+    used.add(item.id);
+    out.push({ item, t });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 // Recommendations the provider has, in TMDB's order.
 export function matchCatalog(recs, index, exclude) {
   const out = [];
   const used = new Set(exclude instanceof Set ? exclude : [exclude]);
   for (const r of recs) {
-    let hit = index.byTmdb.get(r.id);
-    if (!hit) {
-      for (const t of [r.title, r.original]) {
-        const cands = t ? index.byTitle.get(normTitle(t)) : null;
-        // Same name and a year within one (providers often list the release year off by one);
-        // without a year on either side the name alone has to do.
-        hit = cands?.find((c) => !r.year || !c.year || Math.abs(c.year - r.year) <= 1)?.it;
-        if (hit) break;
-      }
-    }
+    const hit = matchOne(r, index);
     if (hit && !used.has(hit.id)) {
       used.add(hit.id);
       out.push(hit);

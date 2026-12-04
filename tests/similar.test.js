@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { combineRecommendations, indexCatalog } from '../js/similar.js';
+import { combineRecommendations, indexCatalog, matchTrending } from '../js/similar.js';
 
 test('combines recommendations from multiple seeds and excludes watched titles', () => {
   const catalog = indexCatalog([
@@ -15,4 +15,21 @@ test('combines recommendations from multiple seeds and excludes watched titles',
   ], catalog, new Set(['one', 'watched']));
 
   assert.deepEqual(picks.map((item) => item.id), ['two', 'three']);
+});
+
+test('trending titles keep TMDB order and only what the provider has', () => {
+  const catalog = indexCatalog([
+    { id: 'a', name: 'EN - Quiet River (2024) [4K]', kind: 'movie' },
+    { id: 'b', name: 'North Star', kind: 'movie', tmdb: '77' },
+    { id: 'c', name: 'Blue Valley (2010)', kind: 'movie' },
+    { id: 'a2', name: 'Quiet River (2024)', kind: 'movie' },
+  ]);
+  const hits = matchTrending([
+    { id: '1', title: 'Not Here', year: 2025 },
+    { id: '77', title: 'Renamed Upstream', year: 2025 }, // matched by TMDB id
+    { id: '2', title: 'Quiet River', year: 2025 }, // a year off is fine
+    { id: '3', title: 'Blue Valley', year: 2024 }, // a remake, not the 2010 film
+    { id: '4', title: 'Quiet River', year: 2024 }, // the same provider title is not repeated
+  ], catalog);
+  assert.deepEqual(hits.map((h) => [h.item.id, h.t.id]), [['b', '77'], ['a', '2']]);
 });

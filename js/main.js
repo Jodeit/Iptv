@@ -15,7 +15,7 @@ import { Profiles, emptyDoc, canSync, capMeta, mergeProgress, metaRecordFresh, m
 import { Guide } from './epg.js';
 import { Ratings, parseTitle } from './ratings.js';
 import { GalleryView } from './gallery.js';
-import { Similar, indexCatalog, matchCatalog, combineRecommendations } from './similar.js';
+import { Similar, indexCatalog, matchCatalog, matchTrending, combineRecommendations, TMDB_IMG } from './similar.js';
 import { installBackToMenu } from './back-nav.js';
 
 const $ = (id) => document.getElementById(id);
@@ -410,6 +410,27 @@ async function forYou(kind, onProgress) {
     ? failures.length ? 'Some recommendations could not be loaded; showing the available matches.' : ''
     : 'No new recommendations from your watched and favorite titles are in this provider’s catalog.';
   return { items, note };
+}
+
+// The hero banner on the TV's Movies and Shows tabs: this week's trending titles on TMDB that are among `items`
+// (the titles the tab lists), at most ten, each with a backdrop and, where TMDB has one, the title's logo artwork.
+// → [{ item, title, overview, year, vote, genres, backdrop, logo, rank }], or null without a TMDB key.
+let trendIndex = { items: null, n: 0, index: null };
+async function trendingFor(kind, items) {
+  if (!similar.enabled()) return null;
+  const type = kind === 'series' ? 'tv' : 'movie';
+  const list = await similar.trending(type);
+  if (trendIndex.items !== items || trendIndex.n !== items.length) trendIndex = { items, n: items.length, index: indexCatalog(items) };
+  const hits = matchTrending(list.filter((t) => t.backdrop), trendIndex.index, 10);
+  return Promise.all(hits.map(async ({ item, t }) => {
+    const logo = await similar.logo({ type, id: t.id }).catch(() => '');
+    return {
+      item, title: t.title, overview: t.overview, year: t.year, vote: t.vote, genres: t.genres,
+      rank: list.indexOf(t) + 1,
+      backdrop: `${TMDB_IMG}w1280${t.backdrop}`,
+      logo: logo ? `${TMDB_IMG}w500${logo}` : '',
+    };
+  }));
 }
 
 // Playlists without the Xtream API: categories are the groups of that kind.
@@ -2453,6 +2474,7 @@ window.o3xr = {
       metaPeek: (item) => { const r = metaRecord(item); return r ? { cert: r[0] } : undefined; },
       metaReady: () => localMetaReady,
       hasMeta: () => !!profiles.doc.tmdbKey,
+      trending: (kind, items) => trendingFor(kind, items),
       // A title's page: details for a film, the episode list for a show
       details: (item) => (kindOf(item) === 'series'
         ? (state.xlib ? state.xlib.seriesEpisodes(item) : Promise.resolve([]))
