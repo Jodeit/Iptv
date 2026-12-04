@@ -20,6 +20,7 @@ import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex, isDarkWall } from './tv-wall.js';
+import { byPopularity } from './popular.js';
 import { installBackToMenu } from './back-nav.js';
 import { leftText, progressOf, scheduleFor, nearestCorner, nextCorner } from './schedule.js';
 
@@ -176,12 +177,21 @@ function initTV() {
     if (view === 'now') {
       computeNow();
       if (genre === SCORES) return [...scoreData.map((x) => x.ch), dayBtn]; // the last tile asks for tomorrow
-      return nowData.filter((x) => !genre || x.genre === genre).map((x) => x.ch);
+      return liveSorted(nowData.filter((x) => !genre || x.genre === genre).map((x) => x.ch));
     }
     const all = liveAll();
-    if (group === FAV) return all.filter((c) => T().isFav(c.id));
-    return group ? all.filter((c) => c.group === group) : all;
+    if (group === FAV) return liveSorted(all.filter((c) => T().isFav(c.id)));
+    return liveSorted(group ? all.filter((c) => c.group === group) : all);
   };
+  // Live order, picked with the Sort chip: most-watched networks first (published ratings, see popular.js), the
+  // playlist's own channel numbers, or A to Z
+  const LIVE_SORTS = [['popular', 'Popular'], ['number', 'Number'], ['az', 'A to Z']];
+  let liveSort = (() => { try { const v = localStorage.getItem('tvLiveSort'); if (LIVE_SORTS.some(([k]) => k === v)) return v; } catch { /* fine */ } return 'popular'; })();
+  function liveSorted(list) {
+    if (liveSort === 'number') return list;
+    const name = (c) => (c.clean || c.name || '').toLowerCase();
+    return liveSort === 'az' ? [...list].sort((a, b) => name(a).localeCompare(name(b))) : byPopularity(list);
+  }
   // ---------- What's on now ----------
   // Every live channel that has a current programme, tagged with its kind. Rebuilt on demand and every few
   // seconds while the guide is still arriving; classification is a handful of regexes per channel.
@@ -837,10 +847,22 @@ function initTV() {
       b.onfocus = () => { if (k !== current) { set(k); for (const x of chipsEl.querySelectorAll('.tvh-chip:not(.mode)')) x.classList.toggle('on', x === b); renderBody(false); } };
       chipsEl.append(b);
     };
+    const sortChip = () => {
+      const i = LIVE_SORTS.findIndex(([k]) => k === liveSort);
+      const b = el('button', 'tvh-chip mode', `<span class="nm">Sort</span><span class="n">${esc(LIVE_SORTS[i][1])}</span>`);
+      b.dataset.key = 'sort';
+      b.onclick = () => {
+        liveSort = LIVE_SORTS[(i + 1) % LIVE_SORTS.length][0];
+        try { localStorage.setItem('tvLiveSort', liveSort); } catch { /* fine */ }
+        renderChips(); renderBody(false); chipsEl.querySelector('.tvh-chip.mode[data-key="sort"]')?.focus();
+      };
+      chipsEl.append(b);
+    };
     if (view === 'now') {
       computeNow();
       const counts = nowCounts();
       chipsEl.append(el('div', 'tvh-gstatus', esc(guideStatus()))); // on top, where it is seen while the guide loads
+      sortChip();
       sports.wantAll();
       if (scoreData.length) add(SCORES, '🏟 Scoreboard', scoreData.length, genre, (k) => { genre = k; });
       add('', 'Everything', nowData.length, genre, (k) => { genre = k; });
@@ -851,6 +873,7 @@ function initTV() {
     const gcounts = new Map();
     for (const c of all) gcounts.set(c.group, (gcounts.get(c.group) || 0) + 1);
     const favs = all.filter((c) => T().isFav(c.id)).length;
+    sortChip();
     add('', 'All', all.length, group, (k) => { group = k; });
     if (favs) add(FAV, '★ Favorites', favs, group, (k) => { group = k; });
     for (const g of groups().slice(0, 120)) add(g, g, gcounts.get(g), group, (k) => { group = k; });
