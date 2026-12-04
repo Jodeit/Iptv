@@ -109,6 +109,11 @@ export function normalize(ev, league = '') {
     logo: t?.team?.logo || t?.team?.logos?.[0]?.href || '',
     rank: t?.curatedRank?.current > 0 && t.curatedRank.current <= 25 ? t.curatedRank.current : 0,
     won: !!t?.winner,
+    // For Sports mode's game page: the season record, points per period, and the game's top performers
+    record: t?.records?.find((r) => r.type === 'total' || r.name === 'overall')?.summary || t?.records?.[0]?.summary || '',
+    lines: (t?.linescores || []).map((l) => String(l.displayValue ?? l.value ?? '')),
+    leaders: (t?.leaders || []).map((l) => ({ cat: l.shortDisplayName || l.abbreviation || l.displayName || '', value: l.leaders?.[0]?.displayValue || '', who: l.leaders?.[0]?.athlete?.shortName || l.leaders?.[0]?.athlete?.displayName || '' }))
+      .filter((l) => l.value && l.who).slice(0, 3),
   });
   const score = live || st.state === 'post' ? `${away.score ?? 0}–${home.score ?? 0}` : '';
   return {
@@ -120,7 +125,29 @@ export function normalize(ev, league = '') {
     away: side(away), home: side(home),
     odds: (() => { const o = c.odds?.[0]; return o && (o.details || o.overUnder) ? { line: o.details || '', total: o.overUnder || '' } : null; })(),
     score,
+    networks: networkNames(c),
+    venue: [c.venue?.fullName, c.venue?.address?.city].filter(Boolean).join(' · '),
+    situation: live ? situation(c.situation) : '',
+    note: c.headlines?.[0]?.shortLinkText || c.notes?.[0]?.headline || '',
   };
+}
+
+// The networks a game is on, as the scoreboard spells them ("ESPN", "ABC"), once each
+function networkNames(c) {
+  const out = [];
+  for (const b of c?.broadcasts || []) for (const n of b.names || []) if (n && !out.includes(n)) out.push(n);
+  for (const g of c?.geoBroadcasts || []) { const n = g.media?.shortName; if (n && !out.includes(n)) out.push(n); }
+  return out;
+}
+// What's happening right now: "3rd & 7 at KC 35", "2-1, 1 out", "Bonus"
+export function situation(x) {
+  if (!x) return '';
+  if (x.downDistanceText) return x.downDistanceText;
+  if (x.balls != null || x.outs != null) {
+    const on = [x.onFirst && '1st', x.onSecond && '2nd', x.onThird && '3rd'].filter(Boolean);
+    return [x.balls != null && x.strikes != null ? `${x.balls}-${x.strikes}` : '', x.outs != null ? `${x.outs} out` : '', on.length ? `on ${on.join(', ')}` : ''].filter(Boolean).join(', ');
+  }
+  return x.lastPlay?.text ? String(x.lastPlay.text).slice(0, 90) : '';
 }
 
 async function get(url) {
@@ -205,6 +232,7 @@ function entry(e) {
     key: `${e.title}|${e.start}`,
     title: e.title, when: e.when, sport: e.sport, league: e.league, leagueRank: e.leagueRank, leaderboard: e.leaderboard, standings: e.standings,
     live: e.when === 'live', start: e.start, away: e.away, home: e.home, odds: e.odds,
+    networks: e.networks || [], venue: e.venue || '', situation: e.situation || '', note: e.note || '',
     period: e.leaderboard ? e.detail : e.when === 'live' ? e.detail : e.when === 'final' ? e.detail || 'Final' : `Starts ${dayClock(e.start)}`,
     status: e.leaderboard ? `${e.detail}|${e.standings.map((p) => `${p.position}:${p.score}`).join(',')}` : e.when === 'live' ? [e.detail, e.score].filter(Boolean).join(' · ') : e.when === 'final' ? [e.detail || 'Final', e.score].filter(Boolean).join(' · ') : `starts ${dayClock(e.start)}`,
   });

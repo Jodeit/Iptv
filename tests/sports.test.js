@@ -58,3 +58,34 @@ test('finished games, golf and streaming catch-alls need the guide or channel na
   assert.equal(confirms({ name: 'USA ESPN PLUS', group: '' }, live, null), false);
   assert.equal(confirms({ name: 'Scripps Sports', group: '' }, live, null), true);
 });
+
+test('keeps what the game page needs: records, line scores, leaders, situation and networks', () => {
+  const side = (homeAway, name, score, lines) => ({
+    homeAway, score, team: { shortDisplayName: name, abbreviation: name.slice(0, 3).toUpperCase() },
+    records: [{ name: 'overall', type: 'total', summary: '9-3' }],
+    linescores: lines.map((value) => ({ value })),
+    leaders: [{ shortDisplayName: 'PTS', leaders: [{ displayValue: '31', athlete: { shortName: 'J. Doe' } }] }, { shortDisplayName: 'REB', leaders: [] }],
+  });
+  const e = normalize({
+    name: 'Bulls at Knicks', date: '2026-12-04T01:00Z', status: { type: { state: 'in', shortDetail: '5:12 - 3rd' } },
+    competitions: [{
+      broadcasts: [{ names: ['ESPN', 'ESPN'] }], geoBroadcasts: [{ media: { shortName: 'MSG' } }],
+      venue: { fullName: 'Madison Square Garden', address: { city: 'New York' } },
+      situation: { downDistanceText: '3rd & 7 at NYK 35' },
+      competitors: [side('away', 'Bulls', '70', [25, 22, 23]), side('home', 'Knicks', '74', [20, 30, 24])],
+    }],
+  }, 'basketball/nba');
+  assert.equal(e.detail, '3rd 5:12');
+  assert.deepEqual(e.networks, ['ESPN', 'MSG']);
+  assert.equal(e.venue, 'Madison Square Garden · New York');
+  assert.equal(e.situation, '3rd & 7 at NYK 35');
+  assert.equal(e.away.record, '9-3');
+  assert.deepEqual(e.home.lines, ['20', '30', '24']);
+  assert.deepEqual(e.home.leaders, [{ cat: 'PTS', value: '31', who: 'J. Doe' }]);
+});
+
+test('baseball situation reads like a broadcast', async () => {
+  const { situation } = await import('../js/sports.js');
+  assert.equal(situation({ balls: 2, strikes: 1, outs: 1, onFirst: true, onThird: true }), '2-1, 1 out, on 1st, 3rd');
+  assert.equal(situation(null), '');
+});

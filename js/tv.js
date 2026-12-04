@@ -614,13 +614,13 @@ function initTV() {
     tabsEl.innerHTML = '';
     const defs = [];
     const canSearch = liveAll().length || T().hasKind('movie') || T().hasKind('series');
-    if (liveAll().length) defs.push(['live', 'Live']);
+    if (liveAll().length) defs.push(['live', 'Live'], ['sports', 'Sports']);
     if (T().hasKind('movie')) defs.push(['movie', 'Movies']);
     if (T().hasKind('series')) defs.push(['series', 'Shows']);
     defs.push(['phone', 'Settings']);
     if (liveAll().length || T().hasKind('movie') || T().hasKind('series')) defs.unshift(['dash', 'Home']);
     if (tab === 'live' && !defs.some(([k]) => k === 'live')) tab = 'phone';
-    if (tab === 'dash' && !defs.some(([k]) => k === 'dash')) tab = 'phone';
+    if ((tab === 'dash' || tab === 'sports') && !defs.some(([k]) => k === tab)) tab = 'phone';
     const ver = el('button', 'tvh-version', '');
     ver.onclick = () => location.reload();
     verEl = ver;
@@ -717,7 +717,7 @@ function initTV() {
   const markTabs = () => {
     for (const b of tabsEl.querySelectorAll('.tvh-tab')) {
       const k = b.dataset.tab;
-      b.classList.toggle('on', k === 'movie' || k === 'series' ? tab === 'vod' && vodKind === k : k === 'phone' ? tab === 'phone' : k === 'live' ? tab === 'live' : k === 'dash' ? tab === 'dash' : false);
+      b.classList.toggle('on', k === 'movie' || k === 'series' ? tab === 'vod' && vodKind === k : k === 'phone' ? tab === 'phone' : k === 'live' ? tab === 'live' : k === 'dash' || k === 'sports' ? tab === k : false);
       if (k === 'search') b.classList.toggle('on', tab === 'search');
     }
   };
@@ -729,8 +729,8 @@ function initTV() {
   }
   // The selected Live tab toggles between the channel list and On Now when activated again.
   function goTab(k, toggleLive = false) {
-    if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
-    if (k === 'search' || k === 'dash') {
+    if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash' || k === 'sports') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
+    if (k === 'search' || k === 'dash' || k === 'sports') {
       if (tab === k) { markTabs(); return; }
       tab = k;
       markTabs();
@@ -770,6 +770,7 @@ function initTV() {
   function focusFirstInBody() {
     if (tab === 'search') { bodyEl.querySelector('.tvh-search-input')?.focus(); return; }
     if (tab === 'dash') { bodyEl.querySelector('.dash-tile')?.focus(); return; }
+    if (tab === 'sports') { (bodyEl.querySelector('.sp-card.on') || bodyEl.querySelector('.sp-card') || bodyEl.querySelector('.sp-lg.on'))?.focus(); return; }
     if (tab === 'vod') { chipsEl.querySelector('.tvh-chip')?.focus(); return; }
     if (tab === 'phone') { [...bodyEl.querySelectorAll(FOCUSABLE)].find(visible)?.focus(); return; }
     (bodyEl.querySelector('.tvh-row.playing') || bodyEl.querySelector('button'))?.focus();
@@ -1141,7 +1142,7 @@ function initTV() {
     }
     if (k === 'movie' || k === 'series' || k === 'search') { goTab(k); commitView(); focusFirstInBody(); tabsEl.querySelector(`.tvh-tab[data-tab="${k}"]`) && markTabs(); return; }
     if (k === 'guide' || k === 'favs') { tab = 'live'; view = 'channels'; genre = ''; group = T().isFav && liveAll().some((c) => T().isFav(c.id)) ? FAV : ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
-    if (k === 'scores') { tab = 'live'; view = 'now'; ensureGuide(); computeNow(true); genre = scoreData.length ? SCORES : 'Sports'; group = ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
+    if (k === 'scores') { goTab('sports'); focusFirstInBody(); return; }
     if (k === 'resume') {
       const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : [];
       const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
@@ -1152,6 +1153,119 @@ function initTV() {
     if (k === 'settings') { openSettingsSection('playback'); return; }
   }
   bodyEl.addEventListener('click', (e) => { const t = e.target.closest?.('.dash-tile'); if (t && tab === 'dash') dashGo(t.dataset.go); });
+
+  // ---------- Sports: leagues | games | the game ----------
+  // Every game on today's scoreboards, by league, with what's happening in it and which of your channels carry it.
+  let spLeague = '', spKey = '';
+  const SP_LIVE = '__live';
+  const spGames = () => {
+    const all = sports.allGames().filter((g) => !g.leaderboard || g.standings?.length);
+    const order = { live: 0, later: 1, final: 2, tomorrow: 3 };
+    return all.sort((a, b) => a.leagueRank - b.leagueRank || order[a.when] - order[b.when] || (a.when === 'final' ? b.start - a.start : a.start - b.start));
+  };
+  // Your channels showing a game, the best first (the one the scoreboard picked, then ones whose guide names the teams)
+  function carriers(g) {
+    const t = Date.now(), out = [];
+    for (const ch of liveAll()) {
+      if (!sports.gamesFor(ch).some((x) => x.key === g.key)) continue;
+      const p = g.when === 'tomorrow' ? null : T().guide.peek(ch, g.when === 'live' || g.when === 'final' ? t : g.start + 60_000)?.now;
+      if (g.when !== 'tomorrow' && !sports.confirms(ch, g, p)) continue;
+      out.push({ ch, p, named: p ? sports.mentions(g, p) : 0 });
+    }
+    const pick = scoreData.find((x) => x.g.key === g.key && !x.ch._none)?.ch._real;
+    return out.sort((a, b) => (b.ch === pick) - (a.ch === pick) || b.named - a.named);
+  }
+  const spLogo = (t) => (t?.logo ? `<img alt="" src="${esc(t.logo)}" referrerpolicy="no-referrer">` : `<i>${esc((t?.abbr || t?.name || '?').slice(0, 3))}</i>`);
+  const spWhen = (g) => (g.when === 'live' ? `<span class="sp-live"><i></i>${esc(g.period || 'Live')}</span>` : `<span>${esc(g.period || '')}</span>`);
+  function spCard(g) {
+    const on = g.key === spKey ? ' on' : '';
+    if (g.leaderboard) {
+      return `<button class="sp-card golf${on}" data-k="${esc(g.key)}"><span class="sp-top"><b>${esc(g.league)}</b>${spWhen(g)}</span><b class="sp-name">${esc(g.title)}</b>
+        <span class="sp-board">${g.standings.slice(0, 3).map((p) => `<span><u>${esc(p.position)}</u>${esc(p.name)}<strong>${esc(p.score)}</strong></span>`).join('')}</span></button>`;
+    }
+    const sc = g.when === 'live' || g.when === 'final';
+    const team = (t, other) => `<span class="sp-team${g.when === 'final' && t.won ? ' won' : ''}${g.when === 'final' && other.won ? ' lost' : ''}">${spLogo(t)}<b>${t.rank ? `<u>${t.rank}</u>` : ''}${esc(t.name)}</b>${sc ? `<strong>${esc(String(t.score ?? ''))}</strong>` : `<small>${esc(t.record || '')}</small>`}</span>`;
+    const net = g.networks?.[0] ? `<small class="sp-net">${esc(g.networks.slice(0, 2).join(' · '))}</small>` : '';
+    return `<button class="sp-card${g.live ? ' live' : ''}${on}" data-k="${esc(g.key)}"><span class="sp-top"><b>${esc(g.league)}</b>${spWhen(g)}</span>${team(g.away, g.home)}${team(g.home, g.away)}${net}</button>`;
+  }
+  function spDetail(g) {
+    if (!g) return `<div class="sp-empty">${ICONS.sports}<b>No games right now</b><small>Scores show here as soon as today’s games start</small></div>`;
+    const ch = carriers(g);
+    const watch = ch.length
+      ? ch.slice(0, 4).map(({ ch: c }, i) => `<button class="sp-watch${i ? '' : ' first'}" data-ch="${esc(c.id)}">${dashLogo(c)}<span><b>${i ? '' : '▶ '}Watch on ${esc(c.clean || cleanName(c.name))}</b><small>${esc([c.num && `Ch ${c.num}`, c.group].filter(Boolean).join(' · '))}</small></span></button>`).join('')
+      : `<p class="sp-none">${g.networks?.length ? `On ${esc(g.networks.join(', '))}, which isn’t one of your channels` : 'None of your channels is showing this'}</p>`;
+    let body = '';
+    if (g.leaderboard) {
+      body = `<b class="sp-d-title">${esc(g.title)}</b><span class="sp-d-when">${spWhen(g)}</span>
+        <div class="sp-lb">${g.standings.map((p) => `<span><u>${esc(p.position)}</u><b>${esc(p.name)}</b><strong>${esc(p.score)}</strong></span>`).join('')}</div>`;
+    } else {
+      const sc = g.when === 'live' || g.when === 'final';
+      const big = (t) => `<span class="sp-d-team${g.when === 'final' && !t.won ? ' lost' : ''}">${spLogo(t)}<b>${esc(t.name)}</b><small>${esc([t.rank && `#${t.rank}`, t.record].filter(Boolean).join(' · '))}</small></span>`;
+      const n = Math.max(g.away.lines?.length || 0, g.home.lines?.length || 0);
+      const per = (i) => (g.sport === 'Baseball' ? i + 1 : g.sport === 'Soccer' ? (i ? '2H' : '1H') : g.sport === 'Hockey' ? (i < 3 ? i + 1 : 'OT') : i < 4 ? `Q${i + 1}` : 'OT');
+      const box = n && sc ? `<table class="sp-box"><tr><th></th>${Array.from({ length: n }, (_, i) => `<th>${per(i)}</th>`).join('')}<th>T</th></tr>
+        ${[g.away, g.home].map((t) => `<tr><td>${esc(t.abbr || t.name)}</td>${Array.from({ length: n }, (_, i) => `<td>${esc(t.lines?.[i] ?? '')}</td>`).join('')}<td><b>${esc(String(t.score ?? ''))}</b></td></tr>`).join('')}</table>` : '';
+      const leaders = [...(g.away.leaders || []).map((l) => ({ ...l, t: g.away })), ...(g.home.leaders || []).map((l) => ({ ...l, t: g.home }))];
+      const lead = leaders.length ? `<div class="sp-leaders"><h4>Top performers</h4>${leaders.slice(0, 6).map((l) => `<span><u>${esc(l.t.abbr || '')}</u><b>${esc(l.who)}</b><small>${esc(l.value)} ${esc(l.cat)}</small></span>`).join('')}</div>` : '';
+      body = `<div class="sp-d-match">${big(g.away)}<span class="sp-d-score">${sc ? `<b>${esc(String(g.away.score ?? ''))}</b><i>–</i><b>${esc(String(g.home.score ?? ''))}</b>` : '<i>at</i>'}</span>${big(g.home)}</div>
+        <span class="sp-d-when">${spWhen(g)}${g.situation ? `<span class="sp-sit">${esc(g.situation)}</span>` : ''}</span><div class="sp-watchlist">${watch}</div>${box}${lead}
+        <div class="sp-facts">${[g.networks?.length && `<span><small>TV</small>${esc(g.networks.join(', '))}</span>`, g.odds?.line && `<span><small>Line</small>${esc(g.odds.line)}${g.odds.total ? ` · O/U ${esc(String(g.odds.total))}` : ''}</span>`, g.venue && `<span><small>Venue</small>${esc(g.venue)}</span>`, g.note && `<span><small>Note</small>${esc(g.note)}</span>`].filter(Boolean).join('')}</div>`;
+    }
+    return `<span class="sp-d-league">${esc(g.league)}</span>${body}${g.leaderboard ? `<div class="sp-watchlist">${watch}</div>` : ''}`;
+  }
+  function renderSports() {
+    sports.wantAll(); ensureGuide(); computeNow();
+    const games = spGames();
+    const leagues = [];
+    for (const g of games) if (!leagues.some((l) => l.name === g.league)) leagues.push({ name: g.league, n: 0, live: 0 });
+    for (const g of games) { const l = leagues.find((x) => x.name === g.league); l.n++; if (g.live) l.live++; }
+    const liveN = games.filter((g) => g.live).length;
+    if (spLeague && spLeague !== SP_LIVE && !leagues.some((l) => l.name === spLeague)) spLeague = '';
+    if (spLeague === SP_LIVE && !liveN) spLeague = '';
+    const shown = games.filter((g) => !spLeague || (spLeague === SP_LIVE ? g.live : g.league === spLeague));
+    if (!shown.some((g) => g.key === spKey)) spKey = (shown.find((g) => g.live) || shown[0])?.key || '';
+    const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}"><b>${esc(label)}</b><small>${live ? `<i></i>${live} live · ` : ''}${n}</small></button>`;
+    bodyEl.className = 'tvh-body sports';
+    bodyEl.innerHTML = `<nav class="sp-rail">${lg('', 'All games', games.length, liveN)}${liveN ? lg(SP_LIVE, 'Live now', liveN, 0) : ''}${leagues.map((l) => lg(l.name, l.name, l.n, l.live)).join('')}</nav>
+      <div class="sp-games">${shown.length ? shown.map(spCard).join('') : `<p class="sp-none">${sports.allGames().length || games.length ? 'Nothing here right now' : 'Loading today’s games…'}</p>`}</div>
+      <aside class="sp-detail">${spDetail(shown.find((g) => g.key === spKey))}</aside>`;
+    for (const img of bodyEl.querySelectorAll('img')) img.onerror = () => img.remove();
+  }
+  const spPaintDetail = () => { const d = bodyEl.querySelector('.sp-detail'); const g = spGames().find((x) => x.key === spKey); if (d) d.innerHTML = spDetail(g); for (const img of d?.querySelectorAll('img') || []) img.onerror = () => img.remove(); };
+  bodyEl.addEventListener('focusin', (e) => {
+    if (tab !== 'sports') return;
+    const c = e.target.closest?.('.sp-card');
+    if (c && c.dataset.k !== spKey) { spKey = c.dataset.k; for (const x of bodyEl.querySelectorAll('.sp-card')) x.classList.toggle('on', x === c); spPaintDetail(); }
+  });
+  bodyEl.addEventListener('click', (e) => {
+    if (tab !== 'sports') return;
+    const l = e.target.closest?.('.sp-lg');
+    if (l) { spLeague = l.dataset.lg; spKey = ''; renderSports(); bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(spLeague)}"]`)?.focus(); return; }
+    const c = e.target.closest?.('.sp-card');
+    if (c) {
+      if (c.dataset.k !== spKey || !WEB) { spKey = c.dataset.k; for (const x of bodyEl.querySelectorAll('.sp-card')) x.classList.toggle('on', x === c); spPaintDetail(); }
+      if (WEB && e.detail && innerWidth <= 900 && !c.dataset.tapped) bodyEl.querySelector('.sp-detail')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); // a phone: the game page is below the list
+      // OK on a game: watch it on the best channel; on a touch screen the first tap shows the game page
+      if (!WEB || e.detail === 0 || c.dataset.tapped) { const g = spGames().find((x) => x.key === spKey), best = g && carriers(g)[0]; if (best) playFromHome(best.ch); else bodyEl.querySelector('.sp-detail')?.scrollIntoView?.({ block: 'nearest' }); }
+      for (const x of bodyEl.querySelectorAll('.sp-card')) delete x.dataset.tapped;
+      c.dataset.tapped = '1';
+      return;
+    }
+    const w = e.target.closest?.('.sp-watch');
+    if (w) { const ch = liveAll().find((x) => String(x.id) === w.dataset.ch); if (ch) playFromHome(ch); }
+  });
+  let spSig = '';
+  sports.onChange(() => {
+    if (tab !== 'sports' || !isOpen.home()) return;
+    const sig = spGames().map((g) => g.key + g.status).join('|');
+    if (sig === spSig) return;
+    spSig = sig;
+    const a = document.activeElement, k = a?.closest?.('.sp-card')?.dataset.k, lgk = a?.closest?.('.sp-lg')?.dataset.lg, wch = a?.closest?.('.sp-watch')?.dataset.ch;
+    renderSports();
+    const back = k != null ? bodyEl.querySelector(`.sp-card[data-k="${CSS.escape(k)}"]`) : lgk != null ? bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(lgk)}"]`) : wch ? bodyEl.querySelector(`.sp-watch[data-ch="${CSS.escape(wch)}"]`) : null;
+    back?.focus({ preventScroll: true });
+  });
+  setInterval(() => { if (isOpen.home() && tab === 'sports') sports.wantAll(); }, 30000); // live scores: the boards refresh themselves when asked
   setInterval(() => { // the clock, and what's on, while Home sits open
     if (!isOpen.home() || tab !== 'dash') return;
     const a = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
@@ -1170,6 +1284,7 @@ function initTV() {
     if (tab === 'phone') return renderSettings();
     if (tab === 'search') return renderSearch();
     if (tab === 'dash') return renderDash();
+    if (tab === 'sports') return renderSports();
     if (tab === 'vod') return renderVod();
     listCache = visibleList();
     shown = 0;
@@ -2702,6 +2817,12 @@ function initTV() {
     }
     // Home's tiles: arrows move between them; above the top row is the tab bar, past the right edge the mini player
     if (tab === 'dash' && bodyEl.contains(t)) {
+      const [dx, dy] = DIR[key];
+      if (!move(bodyEl, dx, dy)) { if (key === 'ArrowUp') toTabs(); else if (key === 'ArrowRight') toMini(); }
+      return true;
+    }
+    // Sports: arrows move between leagues, games and the game page's channels; above the top is the tab bar
+    if (tab === 'sports' && bodyEl.contains(t)) {
       const [dx, dy] = DIR[key];
       if (!move(bodyEl, dx, dy)) { if (key === 'ArrowUp') toTabs(); else if (key === 'ArrowRight') toMini(); }
       return true;
