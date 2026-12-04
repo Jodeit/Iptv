@@ -2817,7 +2817,7 @@ function initTV() {
 
   // ---------- Keys ----------
   const FOCUSABLE = 'button, a[href], input, select, textarea, summary, [tabindex], .channel-list li, .gcard';
-  const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && getComputedStyle(e).visibility !== 'hidden'; };
+  const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.tvh-main.drawer .tvh-chips'); };
   // Nearest focusable in a direction; the off-axis gap counts double so rows don't jump to far-away controls.
   function move(root, dx, dy) {
     const cur = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
@@ -2929,8 +2929,9 @@ function initTV() {
         return true;
       }
       if (key === 'ArrowUp' && tab === 'search' && first === t) { bodyEl.querySelector('.tvh-search-input')?.focus(); return true; }
-      if (key === 'ArrowDown') {
-        moveRepeated(bodyEl, key, e);
+      // ▲ ▼ stay in the list: from the whole of Home, a category in the folded drawer can be "nearer" than the row above
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        if (moveRepeated(bodyEl, key, e) === false && key === 'ArrowUp') toTabs();
         return true;
       }
       return false;
@@ -2989,7 +2990,9 @@ function initTV() {
     if (key !== 'ArrowUp' && key !== 'ArrowDown') return move(root, dx, dy);
     if (!e.repeat || heldDirection !== key) { heldDirection = key; heldDirectionAt = Date.now(); }
     const steps = e.repeat && Date.now() - heldDirectionAt > 650 ? 3 : 1;
-    for (let i = 0; i < steps; i++) move(root, dx, dy);
+    let moved = false;
+    for (let i = 0; i < steps; i++) moved = move(root, dx, dy) || moved;
+    return moved;
   }
   const backKey = (k) => k === 'Escape' || k === 'GoBack' || k === 'BrowserBack';
 
