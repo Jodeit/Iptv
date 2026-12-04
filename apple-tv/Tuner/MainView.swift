@@ -85,11 +85,13 @@ struct ChipRow: View {
     let chips: [(String, String)] // key, label
     @Binding var selected: String
     var followFocus = false // switch on focus (live rows) instead of on click
+    var jump = 0            // bump it to bring focus back to the selected chip (Back from the grid below)
     @FocusState private var focused: String?
+    @State private var settle: Task<Void, Never>?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 20) {
+            HStack(spacing: 20) { // not lazy, so the selected chip can always take focus
                 ForEach(chips, id: \.0) { c in
                     Button { selected = c.0 } label: { ChipLabel(text: c.1, selected: c.0 == selected) }
                     .buttonStyle(.bordered)
@@ -102,8 +104,19 @@ struct ChipRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .focusSection()
-        // Like a cable guide: landing on a chip switches the row below, no click needed
-        .onChange(of: focused) { _, key in if followFocus, let key, key != selected { selected = key } }
+        // Coming up from the grid lands on the chip that's showing, not whichever sits above
+        .defaultFocus($focused, selected)
+        // Like a cable guide: resting on a chip switches the row below, no click needed. Passing over chips on the way
+        // to another one doesn't, so moving along the row stays quick.
+        .onChange(of: focused) { _, key in
+            settle?.cancel()
+            guard followFocus, let key, key != selected else { return }
+            settle = Task {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if !Task.isCancelled { selected = key }
+            }
+        }
+        .onChange(of: jump) { _, _ in focused = selected }
     }
 }
 
@@ -125,6 +138,7 @@ struct LiveView: View {
     @EnvironmentObject var playback: Playback
     @State private var genre = ""
     @State private var chose = false
+    @State private var toChips = 0
 
     static let scores = "__scores", favs = "__favs"
 
@@ -137,17 +151,21 @@ struct LiveView: View {
         if !app.favoriteChannels.isEmpty { chips.append((Self.favs, "★ Favourites")) }
         chips += counts.map { ($0.0, "\($0.0) \($0.1)") }
         return VStack(alignment: .leading, spacing: 0) {
-            ChipRow(chips: chips, selected: $genre, followFocus: true)
+            ChipRow(chips: chips, selected: $genre, followFocus: true, jump: toChips)
             if !app.guideState.isEmpty {
                 Text(app.guideState).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 60)
             }
-            if genre == Self.scores {
-                ScoreGrid(board: board) { ch in play(ch, in: board.map { $0.channel }) }
-            } else if genre == Self.favs {
-                ChannelList(channels: app.favoriteChannels) { ch, list in play(ch, in: list) }
-            } else {
-                NowList(items: app.onNow(genre: genre)) { ch, list in play(ch, in: list) }
+            Group {
+                if genre == Self.scores {
+                    ScoreGrid(board: board) { ch in play(ch, in: board.map { $0.channel }) }
+                } else if genre == Self.favs {
+                    ChannelList(channels: app.favoriteChannels) { ch, list in play(ch, in: list) }
+                } else {
+                    NowList(items: app.onNow(genre: genre)) { ch, list in play(ch, in: list) }
+                }
             }
+            // Back from anywhere in the grid jumps up to the categories (Scoreboard, On now, Sports…) in one press
+            .onExitCommand { toChips += 1 }
         }
         .onAppear { if !chose && !board.isEmpty { genre = Self.scores }; chose = true }
     }
