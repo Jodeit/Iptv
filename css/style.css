@@ -2037,3 +2037,5 @@ html.tv.theme-dark .toast {
 }
 html.tv.theme-dark .toast.error { border-color: rgba(255,120,100,.55); }
 html.tv.theme-dark .toast.error::before { content: ''; display: inline-block; width: 8px; height: 8px; margin: 0 9px 1px 0; border-radius: 50%; background: #ff7a64; }
+/* The kicker ("#1 trending this week") sits at the banner's top-left; the logo, details and Play keep to the bottom */
+html.tv:not(.tv-web) .tvh-hero .hero-kicker { margin-bottom: auto; padding-bottom: 10px; }
