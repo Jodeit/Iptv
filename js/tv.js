@@ -19,7 +19,7 @@ import * as sports from './sports.js';
 import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
-import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex } from './tv-wall.js';
+import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex, isDarkWall } from './tv-wall.js';
 import { installBackToMenu } from './back-nav.js';
 import { leftText, progressOf, scheduleFor, nearestCorner, nextCorner } from './schedule.js';
 
@@ -455,10 +455,14 @@ function initTV() {
   let wallSeen;
   function applyWall(h) {
     const root = document.documentElement.style;
-    const c = hexRgb(h);
-    const names = ['--tv-wall', '--tv-wall-hi', '--tv-wall-lo', '--tv-glass'];
-    if (!c) { for (const n of names) root.removeProperty(n); try { localStorage.removeItem('tvWallVars'); } catch { /* fine */ } return; }
-    const vars = { '--tv-wall': hex(c), '--tv-wall-hi': hex(mix(c, [255, 255, 255], 0.45)), '--tv-wall-lo': hex(mix(c, [0, 0, 0], 0.1)), '--tv-glass': mix(c, [255, 255, 255], 0.65).join(', ') };
+    const c = hexRgb(h || TV_WALL_DEFAULT);
+    const dark = isDarkWall(hex(c));
+    html.classList.toggle('theme-dark', dark);
+    try { localStorage.setItem('tuner.dark', dark ? '1' : '0'); } catch { /* fine */ }
+    // Dark walls step lighter only a little; the glass is smoked instead of frosted
+    const vars = dark
+      ? { '--tv-wall': hex(c), '--tv-wall-hi': hex(mix(c, [255, 255, 255], 0.07)), '--tv-wall-lo': hex(mix(c, [0, 0, 0], 0.4)), '--tv-glass': mix(c, [255, 255, 255], 0.09).join(', ') }
+      : { '--tv-wall': hex(c), '--tv-wall-hi': hex(mix(c, [255, 255, 255], 0.45)), '--tv-wall-lo': hex(mix(c, [0, 0, 0], 0.1)), '--tv-glass': mix(c, [255, 255, 255], 0.65).join(', ') };
     for (const [k, v] of Object.entries(vars)) root.setProperty(k, v);
     try { localStorage.setItem('tvWallVars', JSON.stringify(vars)); } catch { /* fine */ }
   }
@@ -1136,8 +1140,8 @@ function initTV() {
         <p class="tvh-note">Your room shows through around the menus. If you see black there instead, pick Wall colour.</p>
       </div>` : ''}
       <div class="tvh-wall-setting"${quest && clear ? ' hidden' : ''}>
-        <h3>Background</h3>
-        <p class="tvh-note">Match the backdrop to your wall. Screens show colours cooler than they look, so pick a little warmer than the wall seems. It syncs to your profile, so the TV follows within a minute.</p>
+        <h3>Theme</h3>
+        <p class="tvh-note">Black is the default. A light colour switches to the plaster look, tinted to match your wall (pick a little warmer than the wall seems; screens show colours cooler). It syncs to your profile, so the TV follows within a minute.</p>
         <div class="tvh-wall-swatches swatches row"></div>
         <div class="tvh-wall-picker">
           <label for="tvWallTV">Custom colour</label>

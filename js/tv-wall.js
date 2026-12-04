@@ -1,4 +1,6 @@
 export const TV_WALLS = [
+  ['Black', '#000000'],
+  ['Charcoal', '#1c1c1f'],
   ['Butter', '#ebdfb8'],
   ['Cream', '#f1e8c8'],
   ['Khaki', '#dccf9f'],
@@ -7,6 +9,12 @@ export const TV_WALLS = [
 ];
 
 export const TV_WALL_DEFAULT = TV_WALLS[0][1];
+
+// A dark wall switches the whole Tuner view to its dark look (light text, smoked glass)
+export function isDarkWall(hex) {
+  const hsl = hexToHsl(hex || TV_WALL_DEFAULT);
+  return !!hsl && hsl.lightness < 35;
+}
 
 export function hexToHsl(hex) {
   const match = /^#?([0-9a-f]{6})$/i.exec(hex || '');
