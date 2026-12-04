@@ -1476,6 +1476,7 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
     return;
   }
   if (castCtl.connected) return castCurrent(ch, startAt);
+  if (video.webkitCurrentPlaybackTargetIsWireless) { airplaySwitchedAt = Date.now(); setStatus('Playing on Apple TV'); }
   if (window.TunerQuest) return playQuest(ch, startAt); // the Quest app plays it natively
   if (startAt) toast(`Resuming at ${fmtDuration(startAt)}`);
   // A device that has shown it cannot decode some audio formats (a TV, or a browser such as Quest Browser or Chrome)
@@ -1650,6 +1651,52 @@ function toggleCast() {
   if (castCtl.connected) { castCtl.lastPosition = castCtl.position(); castCtl.stop(); } else castCtl.pick().catch(() => {});
 }
 
+// ---------- AirPlay ----------
+// On iPhone and iPad, Safari sends this page's <video> to an Apple TV: the Apple TV fetches the stream itself and the
+// page carries on as its guide and remote (js/tv.js), like a Chromecast. It has the same surface as o3xr.tv.cast.
+// There is no way to end AirPlay from a page, or to learn the Apple TV's name: the picker does both.
+// When the last channel started while on the Apple TV, to tell a dropped connection from "stop". (var: play() can run
+// before this part of the module has.)
+var airplaySwitchedAt = 0; // eslint-disable-line no-var
+const airplay = (() => {
+  const can = typeof video.webkitShowPlaybackTargetPicker === 'function' && device.ios;
+  const listeners = new Set(), remote = new Set();
+  let available = can; // until Safari says otherwise: its availability event can come late or not at all
+  let st = can ? 'idle' : 'unavailable';
+  const set = () => {
+    const next = !can ? 'unavailable' : video.webkitCurrentPlaybackTargetIsWireless ? 'connected' : available ? 'idle' : 'unavailable';
+    if (next === st) return;
+    st = next;
+    for (const f of listeners) f(st);
+  };
+  if (can) {
+    video.addEventListener('webkitplaybacktargetavailabilitychanged', (e) => { available = e.availability === 'available'; set(); });
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', set);
+    for (const e of ['play', 'pause', 'playing']) video.addEventListener(e, () => { for (const f of remote) f(); });
+  }
+  return {
+    can,
+    state: () => st,
+    device: () => 'Apple TV',
+    toggle: () => { try { video.webkitShowPlaybackTargetPicker(); } catch { /* not here */ } },
+    stopLabel: 'Choose where to play (pick iPhone to stop AirPlay)',
+    seekBy: (s) => { video.currentTime += s; },
+    paused: () => video.paused,
+    playOrPause: () => (video.paused ? video.play().catch(() => {}) : video.pause()),
+    volume: () => null, // the Apple TV's remote has the volume; a page can't set it
+    volumeBy: () => {},
+    onRemote: (f) => remote.add(f),
+    onChange: (f) => listeners.add(f),
+    paint(b, s) {
+      b.classList.toggle('hidden', s === 'unavailable');
+      b.classList.toggle('casting', s === 'connected');
+      const t = s === 'connected' ? 'Playing on Apple TV. Tap to choose where to play' : 'AirPlay to an Apple TV';
+      b.title = t; b.setAttribute('aria-label', t);
+    },
+    icon: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M6 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2"/><path fill="currentColor" d="M12 14l6 7H6z"/></svg>',
+  };
+})();
+
 function playDirect(url) {
   if (!url) return;
   play({ id: url, url, name: url.split('/').pop().split('?')[0] || url, group: 'Direct', logo: '', num: 0, layout: null });
@@ -1701,6 +1748,8 @@ video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
   const wireless = !!video.webkitCurrentPlaybackTargetIsWireless;
   setAirPlay(wireless);
   const ch = state.current;
+  // Lost the Apple TV just after a channel change (iOS sometimes ends AirPlay when the stream changes): say how to get it back.
+  if (!wireless && Date.now() - airplaySwitchedAt < 10000) toast('AirPlay stopped while changing channel. Tap the AirPlay icon at the top to send it back to the Apple TV.', true);
   const activeSource = player.winner?.source?.hint || player.winner?.source?.src || '';
   const airPlaySource = /\.(m3u8?|mp4|mov|m4v|webm|ogv)(\?|$)/i.test(activeSource) || activeSource.includes('m3u8');
   if (!wireless || !ch || (player.lastEngine === 'native' && airPlaySource)) return;
@@ -2389,6 +2438,7 @@ window.o3xr = {
       icon: CAST_ICON,
       onChange: (f) => castListeners.add(f),
     },
+    airplay: airplay.can ? airplay : null,
     // The TV's Movies and Shows grids
     vod: {
       categories: (kind) => gallery.app.categories(kind),

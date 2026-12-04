@@ -276,9 +276,11 @@ function initTV() {
   }
 
   // ---------- Casting: this screen is the TV's guide and remote ----------
-  // While a Chromecast plays, picking a channel sends it to the TV and the guide stays open here, with a bar at the
-  // bottom for what is on, play/pause, channel or skip, the TV's volume, and stop casting.
-  const casting = () => T()?.cast?.state() === 'connected';
+  // While a Chromecast or an Apple TV (AirPlay) plays, picking a channel sends it to the TV and the guide stays open
+  // here, with a bar at the bottom for what is on, play/pause, channel or skip, the TV's volume, and stop casting.
+  // Both have the same surface in js/main.js (o3xr.tv.cast and o3xr.tv.airplay); rc() is whichever one is playing.
+  const rc = () => [T()?.cast, T()?.airplay].find((r) => r?.state() === 'connected');
+  const casting = () => !!rc();
   const castBar = el('div', 'cast-bar hidden');
   castBar.innerHTML = '<img class="cb-logo" alt="" referrerpolicy="no-referrer"><div class="cb-main"><small class="cb-dev"></small><b class="cb-name"></b><small class="cb-now"></small></div>'
     + '<div class="cb-btns"><button data-a="back"></button><button data-a="play" class="cb-play"></button><button data-a="fwd"></button>'
@@ -287,7 +289,7 @@ function initTV() {
   document.body.append(castBar);
   const setBtn = (a, label, aria) => { const b = castBar.querySelector(`[data-a="${a}"]`); b.textContent = label; b.setAttribute('aria-label', aria); b.title = aria; };
   function paintCastBar() {
-    const cast = T()?.cast, on = WEB && casting();
+    const cast = rc(), on = WEB && !!cast;
     castBar.classList.toggle('hidden', !on);
     html.classList.toggle('cast-remote', on);
     if (!on) return;
@@ -301,12 +303,13 @@ function initTV() {
     if (live) { setBtn('back', '⏮', 'Previous channel'); setBtn('fwd', '⏭', 'Next channel'); } else { setBtn('back', '↺10', 'Back 10 seconds'); setBtn('fwd', '30↻', 'Forward 30 seconds'); }
     for (const a of ['back', 'play', 'fwd']) castBar.querySelector(`[data-a="${a}"]`).disabled = !c;
     setBtn('play', cast.paused() ? '▶' : '⏸', cast.paused() ? 'Play' : 'Pause');
+    setBtn('stop', '✕', cast.stopLabel || 'Stop casting');
     const v = cast.volume();
     castBar.querySelector('.cb-vol').classList.toggle('hidden', v == null);
     if (v != null) castBar.querySelector('.cb-level').textContent = `${Math.round(v * 100)}`;
   }
   castBar.addEventListener('click', (e) => {
-    const a = e.target.closest?.('button')?.dataset.a, cast = T()?.cast;
+    const a = e.target.closest?.('button')?.dataset.a, cast = rc();
     if (!a || !cast) return;
     const c = O().state.current, live = !c || kindOf(c) === 'live';
     if (a === 'play') cast.playOrPause();
@@ -331,8 +334,8 @@ function initTV() {
   // A film or episode started from its page or the controls: back to the guide, since the picture is on the TV.
   const backToGuideIfCasting = () => { if (WEB && casting() && screen() === 'player') openHome({ menu: true, keepTab: true }); };
   let castWasOn = false;
-  function onCastState(st) {
-    const on = st === 'connected';
+  function onCastState() {
+    const on = casting();
     if (on && !castWasOn && WEB) setTimeout(() => { if (screen() === 'player') openHome({ menu: true }); }, 0); // just connected: show the guide
     castWasOn = on;
     paintCastBar();
@@ -440,7 +443,7 @@ function initTV() {
   const WATCH = ['index.html', 'css/style.css', 'js/main.js', 'js/tv.js', 'js/profiles.js', 'js/version.js', 'js/filter.js'];
   const TUNE = window.__TV_TEST || {}; // tests shorten these
   const POLL_MS = TUNE.pollMs || 60 * 1000, IDLE_MS = TUNE.idleMs || 60 * 1000;
-  let castIcon = null, castHooked = false;
+  let castIcon = null, castHooked = false, airplayIcon = null, airplayHooked = false;
   let verEl = null, latest = null, baseline = null, updateReady = false, lastKey = Date.now();
   const stamp = async (f) => {
     try {
@@ -510,6 +513,17 @@ function initTV() {
       castIcon = c;
       if (!castHooked) { castHooked = true; cast.onChange((st) => { if (castIcon) cast.paint(castIcon, st); onCastState(st); }); cast.onRemote?.(paintCastBar); onCastState(cast.state()); }
       tabsEl.append(c); // next to the profile, so it never scrolls out of sight on a phone
+    }
+    // AirPlay: an icon on iPhone and iPad whenever an Apple TV is around (Safari only; Chrome there has no AirPlay)
+    const ap = T().airplay;
+    if (ap && WEB) {
+      const c = el('button', 'tvh-tab tvh-icon-tab cast-icon airplay-icon', ap.icon);
+      c.dataset.tab = 'airplay';
+      c.onclick = () => ap.toggle();
+      ap.paint(c, ap.state());
+      airplayIcon = c;
+      if (!airplayHooked) { airplayHooked = true; ap.onChange((st) => { if (airplayIcon) ap.paint(airplayIcon, st); onCastState(); }); ap.onRemote(paintCastBar); onCastState(); }
+      tabsEl.append(c);
     }
     for (const [k, label] of defs) {
       const b = el('button', 'tvh-tab', esc(label));

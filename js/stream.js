@@ -49,11 +49,15 @@ export class StreamPlayer {
     clearInterval(this.watchdog);
     this.health.stop();
     if (this.mkvp) { this.mkvp.destroy(); this.mkvp = null; }
+    // On AirPlay with Safari's own player, the next channel just takes over the src: emptying the element first can
+    // end the AirPlay session, and the picture would drop back to the phone.
+    const keepRoute = airPlay && this.video.webkitCurrentPlaybackTargetIsWireless && !this.mkvp && !this.hls && !this.ts;
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     if (this.ts) {
       try { this.ts.pause(); this.ts.unload(); this.ts.detachMediaElement(); this.ts.destroy(); } catch { /* ignore */ }
       this.ts = null;
     }
+    if (keepRoute) return;
     this.video.removeAttribute('src');
     this.video.load();
   }
