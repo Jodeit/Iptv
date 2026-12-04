@@ -2754,6 +2754,8 @@ function initTV() {
       guide: 'M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z',
       eps: 'M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h9v2H3v-2zm12 0 6 3.5-6 3.5v-7z',
       star: 'M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.6-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z',
+      fsOn: 'M3 3h7v2H5v5H3V3zm11 0h7v7h-2V5h-5V3zM3 14h2v5h5v2H3v-7zm16 0h2v7h-7v-2h5v-5z',
+      fsOff: 'M8 3h2v7H3V8h5V3zm6 0h2v5h5v2h-7V3zM3 14h7v7H8v-5H3v-2zm11 0h7v2h-5v5h-2v-7z',
       starOn: 'M12 17.3 18.2 21l-1.6-7.1L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21z',
     };
     const btn = (k, icon, label, extra = '', disabled = false) => `<button class="tvc-btn" data-k="${k}"${disabled ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[icon]}"/></svg><span>${esc(label)}</span>${extra ? `<small>${esc(extra)}</small>` : ''}</button>`;
@@ -2814,10 +2816,15 @@ function initTV() {
         ${c.kind === 'episode' && c.seriesId ? btn('eps', 'eps', 'Episodes', `S${pad2(c.season)}E${pad2(c.episode)}`) : ''}
         ${btn('info', silent ? 'warn' : 'info', 'Info', silent ? 'no sound' : '')}
         ${live ? btn('guide', 'guide', 'Guide') : ''}
+        ${WEB && document.documentElement.requestFullscreen ? btn('fs', document.fullscreenElement ? 'fsOff' : 'fsOn', document.fullscreenElement ? 'Exit full' : 'Full screen') : ''}
         ${live ? btn('fav', T().isFav(c.id) ? 'starOn' : 'star', T().isFav(c.id) ? 'Favorite' : 'Favorite', T().isFav(c.id) ? '★ on' : '') : ''}
       </div></div>`;
     const q = (s) => controls.querySelector(s);
     q('[data-k="primary"]').onclick = () => { T().togglePlay(); paintControls(); controls.querySelector('[data-k="primary"]')?.focus(); };
+    q('[data-k="fs"]')?.addEventListener('click', () => {
+      (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {})
+        .finally(() => setTimeout(() => { paintControls(); controls.querySelector('[data-k="fs"]')?.focus(); }, 120));
+    });
     q('[data-k="fav"]')?.addEventListener('click', () => {
       T().toggleFav(c); T().toast(T().isFav(c.id) ? `★ ${c.clean || cleanName(c.name)} added to favorites` : 'Removed from favorites');
       paintControls(); controls.querySelector('[data-k="fav"]')?.focus();
@@ -3344,9 +3351,11 @@ function initTV() {
     return false;
   }
 
+  let webFsKey = null; // web: F toggles full screen (set up with the full screen button)
   addEventListener('keydown', (e) => {
     lastKey = Date.now();
     if (synthetic) return;
+    if (webFsKey?.(e)) return;
     // "Leave Tuner?": Back leaves (handled by goBack), anything else keeps watching
     if (exitOpen() && !backKey(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) closeExit(); return; }
 
@@ -3613,6 +3622,47 @@ function initTV() {
     const mkBtn = (cls, label, fn) => { const b = el('button', `web-btn ${cls}`, label); b.onclick = fn; document.body.append(b); return b; };
     mkBtn('web-menu', '☰ Menu', () => { if (screen() === 'controls') closeControls(); if (screen() === 'player') openHome({ menu: true }); });
     mkBtn('web-back', '‹ Back', () => goBack());
+    // While a picture fills the window and plays, the pointer, Menu and full screen buttons and the controls bar get
+    // out of the way after 3 s without the mouse moving; moving it brings them back
+    if (!matchMedia('(hover: none)').matches) {
+      let idleTimer = 0;
+      const watching = () => { const v = T()?.video; return !!O()?.state.current && v && !v.paused && (screen() === 'player' || screen() === 'controls'); };
+      const goIdle = () => {
+        if (!watching()) return;
+        html.classList.add('web-idle');
+        if (screen() === 'controls' && !controls.contains(document.activeElement?.closest?.('.tvc-menu') || null)) closeControls();
+      };
+      const wake = () => { html.classList.remove('web-idle'); clearTimeout(idleTimer); idleTimer = setTimeout(goIdle, 3000); };
+      for (const ev of ['mousemove', 'mousedown', 'wheel', 'keydown']) addEventListener(ev, wake, { passive: true, capture: true });
+      document.addEventListener('playing', wake, true);
+      wake();
+    }
+    // Full screen (the browser's own, so the tabs and bars go too): a button by the picture, double-click it, or F
+    if (document.documentElement.requestFullscreen) {
+      const FS_ON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+      const FS_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+      const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+      const fs = el('button', 'web-fs', ''); // on the picture itself, so it is wherever the picture is
+      fs.onclick = (e) => { e.stopPropagation(); toggleFs(); };
+      fs.addEventListener('dblclick', (e) => e.stopPropagation());
+      // The picture's element comes and goes with the player, so the button moves into it whenever something plays
+      const placeFs = () => { const st = $('flatStage'); if (st && fs.parentElement !== st) st.append(fs); };
+      placeFs();
+      document.addEventListener('playing', placeFs, true);
+      document.addEventListener('loadstart', placeFs, true);
+      const paintFs = () => { const on = !!document.fullscreenElement; fs.innerHTML = on ? FS_OFF : FS_ON; fs.title = on ? 'Exit full screen (F)' : 'Full screen (F)'; fs.setAttribute('aria-label', fs.title); html.classList.toggle('web-full', on); };
+      paintFs();
+      document.addEventListener('fullscreenchange', paintFs);
+      document.addEventListener('dblclick', (e) => { if (e.target.closest?.('#flatStage') && !e.target.closest('.web-fs')) { e.preventDefault(); toggleFs(); } });
+      webFsKey = (e) => { // called first by the key handler below, which otherwise swallows letters while browsing
+        if ((e.key !== 'f' && e.key !== 'F') || e.ctrlKey || e.metaKey || e.altKey) return false;
+        const t = e.target;
+        if (t?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName || '')) return false;
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) toggleFs();
+        return true;
+      };
+    }
     const x = el('button', 'tvh-x', '✕ Picture'); x.onclick = () => goBack(); tabsEl.append(x);
     new MutationObserver(() => { if (!tabsEl.contains(x)) tabsEl.append(x); }).observe(tabsEl, { childList: true });
     // Tap the picture for the controls (pause, seek, audio, captions, episodes, guide). In Quest Browser the trigger on
