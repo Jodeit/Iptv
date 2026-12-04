@@ -2027,3 +2027,13 @@ html.tv:not(.tv-web) .tvh-hero .hero-info > * { flex: none; }
 html.tv:not(.tv-web) .tvh-hero .hero-plot { flex: 0 1 auto; min-height: 0; -webkit-line-clamp: 2; font-size: 14px; }
 html.tv:not(.tv-web) .tvh-hero .hero-logo { max-height: 64px; max-width: 80%; }
 html.tv:not(.tv-web) .tvh-hero .hero-title { font-size: 30px; }
+/* TV toasts (0.40.3): the floating menu's dark glass pill, just under the top line (clear of the wordmark, clock and
+   mini player). No backdrop blur: it costs too much on a Chromecast. */
+html.tv.theme-dark .toast {
+  top: 74px; padding: 10px 20px; border-radius: 999px; max-width: min(70vw, 720px); width: max-content; box-sizing: border-box;
+  background: rgba(24,24,27,.94); color: #fff; border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 14px 34px -10px rgba(0,0,0,.85); font-size: 16px; font-weight: 600; letter-spacing: .01em; line-height: 1.35; text-align: center;
+  transition: opacity .2s ease, transform .2s ease;
+}
+html.tv.theme-dark .toast.error { border-color: rgba(255,120,100,.55); }
+html.tv.theme-dark .toast.error::before { content: ''; display: inline-block; width: 8px; height: 8px; margin: 0 9px 1px 0; border-radius: 50%; background: #ff7a64; }
