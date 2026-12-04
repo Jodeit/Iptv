@@ -822,7 +822,25 @@ function initTV() {
     try { localStorage.setItem('tvView', view); } catch { /* fine */ }
   }
   // The selected Live tab toggles between the channel list and On Now when activated again.
+  // Switching tabs: the new page fades in with a short slide from the side you moved towards (transform and opacity
+  // only, so it stays smooth on a Chromecast)
+  const tabNow = () => (tab === 'vod' ? vodKind : tab);
+  function slideIn(from, to) {
+    const order = [...tabsEl.querySelectorAll('.tvh-tab')].map((b) => b.dataset.tab);
+    const a = order.indexOf(from), b = order.indexOf(to);
+    if (a < 0 || b < 0 || a === b) return;
+    for (const n of [bodyEl, chipsEl]) {
+      n.classList.remove('slide-l', 'slide-r');
+      void n.offsetWidth; // restart the animation
+      n.classList.add(b > a ? 'slide-r' : 'slide-l');
+    }
+  }
   function goTab(k, toggleLive = false) {
+    const from = tabNow();
+    goTabNow(k, toggleLive);
+    if (tabNow() !== from) slideIn(from, tabNow());
+  }
+  function goTabNow(k, toggleLive = false) {
     if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash' || k === 'sports') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
     if (k === 'search' || k === 'dash' || k === 'sports') {
       if (tab === k) { markTabs(); return; }

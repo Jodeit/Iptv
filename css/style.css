@@ -2044,3 +2044,15 @@ html.tv:not(.tv-web) .tvh-hero .hero-kicker { margin-bottom: auto; padding-botto
 .tvh-hero .hero-info > * { flex: none; }
 .tvh-hero .hero-plot { flex: 0 1 auto; min-height: 0; }
 .tvh-hero .hero-kicker { margin-bottom: auto; padding-bottom: 10px; }
+/* Moving between tabs and opening a title's page: a quick fade with a short slide (transform/opacity only) */
+@keyframes tvh-slide-r { from { opacity: 0; transform: translate3d(18px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes tvh-slide-l { from { opacity: 0; transform: translate3d(-18px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes tvh-rise { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(.985); } to { opacity: 1; transform: none; } }
+.tvh-body.slide-r, .tvh-chips.slide-r { animation: tvh-slide-r .2s ease-out both; }
+.tvh-body.slide-l, .tvh-chips.slide-l { animation: tvh-slide-l .2s ease-out both; }
+html.detail-open #tvDetail:not(.hidden) .tvd-card { animation: tvh-rise .22s ease-out both; }
+@keyframes tvh-fade { from { opacity: 0; } to { opacity: 1; } }
+#tvHome:not(.hidden) .tvh-panel { animation: tvh-fade .18s ease-out both; } /* opacity only: a transform here would move the fixed menu */
+@media (prefers-reduced-motion: reduce) {
+  .tvh-body.slide-r, .tvh-chips.slide-r, .tvh-body.slide-l, .tvh-chips.slide-l, html.detail-open #tvDetail .tvd-card, #tvHome .tvh-panel { animation: none !important; }
+}
