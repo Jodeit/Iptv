@@ -1,0 +1,35 @@
+# XcodeGen spec for the Apple TV app. Run ./setup.sh (it generates Tuner.xcodeproj, installs the VLC engine with
+# CocoaPods and opens Tuner.xcworkspace). The generated project, Pods and the workspace are not committed.
+name: Tuner
+options:
+  bundleIdPrefix: com.jodeit
+  deploymentTarget:
+    tvOS: "17.0"
+targets:
+  Tuner:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Tuner
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Tuner
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        # IPTV providers serve plain http, often on odd ports
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jodeit.tuner.tv
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: "${TEAM_ID}"
+        TARGETED_DEVICE_FAMILY: "3"
+        # CocoaPods' "Embed Pods Frameworks" script doesn't run inside Xcode's script sandbox
+        ENABLE_USER_SCRIPT_SANDBOXING: NO

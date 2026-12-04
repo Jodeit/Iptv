@@ -1,0 +1,8 @@
+Tuner.xcodeproj/
+Tuner.xcworkspace/
+Pods/
+Podfile.lock
+Info.plist
+build/
+DerivedData/
+xcuserdata/
