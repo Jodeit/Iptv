@@ -65,8 +65,14 @@ struct LinkView: View {
                               let token = obj["token"] as? String else { throw CryptoError.badBlob }
                         let session = s64.flatMap { Data(base64URL: $0) }.flatMap { try? key.decrypt($0) }.flatMap { String(data: $0, encoding: .utf8) }
                         let offer = Offer(token: token, name: (obj["name"] as? String) ?? "Profile", session: session)
-                        // Sent by a signed-in phone: the account is yours already, so no need to ask
-                        if session != nil { await app.linked(token: offer.token, name: offer.name, session: session); return }
+                        // Sent by a signed-in phone: the account is yours already, so no need to ask. Loading takes
+                        // this screen away, which cancels this task, so it runs in a task of its own (run here, the
+                        // profile download was cancelled with it and the app stopped on "cancelled").
+                        if session != nil {
+                            let app = app
+                            Task { await app.linked(token: offer.token, name: offer.name, session: session) }
+                            return
+                        }
                         self.offer = offer
                         return
                     }
