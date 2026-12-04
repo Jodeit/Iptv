@@ -23,9 +23,13 @@ struct VodGrid: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Sort first, then the genres, on one line
-            ChipRow(chips: VodSort.allCases.map { ("sort:" + $0.rawValue, ($0 == sort ? "↕ " : "") + $0.rawValue) } + [("", "All genres")] + shelf.tags.map { ($0, $0) },
+            // One chip cycles the sort order; the genres follow
+            ChipRow(chips: [("sort", "Sort: \(sort.rawValue)"), ("", "All genres")] + shelf.tags.map { ($0, $0) },
                     selected: Binding(get: { tag }, set: { k in
-                        if k.hasPrefix("sort:"), let s = VodSort(rawValue: String(k.dropFirst(5))) { sort = s } else { tag = k }
+                        if k == "sort" {
+                            let all = VodSort.allCases
+                            sort = all[((all.firstIndex(of: sort) ?? 0) + 1) % all.count]
+                        } else { tag = k }
                     }))
             if let problem = shelf.problem {
                 Text(problem).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,7 +38,7 @@ struct VodGrid: View {
             } else {
                 let list = shelf.items(tag: tag, sort: sort)
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(220), spacing: 36), count: 7), spacing: 44) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(200), spacing: 32), count: 8), spacing: 36) {
                         ForEach(list.prefix(700)) { it in
                             NavigationLink(value: it) { Poster(item: it) }.buttonStyle(.borderless)
                         }
@@ -51,12 +55,16 @@ struct Poster: View {
     let item: VodItem
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            AsyncImage(url: item.poster) { $0.resizable().scaledToFill() } placeholder: {
-                ZStack { Color.gray.opacity(0.25); Text(item.title).font(.caption).multilineTextAlignment(.center).padding() }
-            }
-            .frame(width: 220, height: 330)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            Text(item.title).font(.caption2).lineLimit(2).frame(width: 220, alignment: .leading)
+            // A fixed 2:3 frame that the artwork fills, so every poster in a row lines up
+            Color.gray.opacity(0.25)
+                .frame(width: 200, height: 300)
+                .overlay {
+                    AsyncImage(url: item.poster) { $0.resizable().scaledToFill() } placeholder: {
+                        Text(item.title).font(.caption).multilineTextAlignment(.center).padding()
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(item.title).font(.caption2).lineLimit(2).frame(width: 200, height: 56, alignment: .topLeading)
             Text([item.year > 0 ? String(item.year) : "", item.rating > 0 ? String(format: "★ %.1f", item.rating) : ""].filter { !$0.isEmpty }.joined(separator: "  "))
                 .font(.caption2).foregroundStyle(.secondary)
         }
