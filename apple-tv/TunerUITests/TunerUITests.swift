@@ -63,6 +63,31 @@ final class TunerUITests: XCTestCase {
         press(.menu, "back-2", wait: 2)
     }
 
+    // Reopens where you left off: a menu if you'd backed out to one, else the channel that was playing
+    func testResumeWhereLeftOff() {
+        note("launch")
+        if focused().contains("w 1920 h 1080") { press(.menu, "leave-resumed-channel", wait: 2) }
+        for _ in 0..<5 { remote.press(.left) }       // tab bar: all the way to Search…
+        sleep(1)
+        press(.right, "tab-live", wait: 1)          // …then Live, Movies, Shows
+        press(.right, "tab-movies", wait: 1)
+        press(.right, "tab-shows", wait: 3)
+        app.terminate()
+        app.launch()
+        sleep(8)
+        note("relaunch-expect-shows")
+        press(.left, "tab-movies", wait: 1)
+        press(.left, "tab-live", wait: 3)
+        press(.down, "down-1")
+        press(.down, "down-2")
+        press(.select, "play", wait: 5)
+        app.terminate()
+        app.launch()
+        sleep(8)
+        note("relaunch-expect-channel")
+        press(.menu, "back-to-live", wait: 2)
+    }
+
     func testGuideOverPicture() {
         note("launch")
         press(.down, "down-to-chips")

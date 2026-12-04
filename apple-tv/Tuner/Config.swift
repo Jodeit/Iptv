@@ -42,6 +42,15 @@ enum Store {
         get { d.string(forKey: "lastChannel") }
         set { d.set(newValue, forKey: "lastChannel") }
     }
+    // Where you left off: the tab, and whether a live channel was on screen when the app was last closed
+    static var lastTab: Int {
+        get { d.object(forKey: "lastTab") as? Int ?? 1 }
+        set { d.set(newValue, forKey: "lastTab") }
+    }
+    static var wasWatching: Bool {
+        get { d.object(forKey: "wasWatching") as? Bool ?? true }
+        set { d.set(newValue, forKey: "wasWatching") }
+    }
     static var resumeLast: Bool {
         get { d.object(forKey: "resumeLast") as? Bool ?? true }
         set { d.set(newValue, forKey: "resumeLast") }

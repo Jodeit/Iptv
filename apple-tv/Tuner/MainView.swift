@@ -20,7 +20,7 @@ final class Playback: ObservableObject {
 struct MainView: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var playback = Playback()
-    @State private var tab = 1 // opens on Live
+    @State private var tab = Store.lastTab // opens where you left off (Live the first time)
     @ObservedObject private var siri = SiriRouter.shared
 
     var body: some View {
@@ -42,15 +42,16 @@ struct MainView: View {
             if !asked { resumeLast() } else { Self.resumed = true }
         }
         .onChange(of: siri.ask) { _, _ in handleSiri() }
+        .onChange(of: tab) { _, t in Store.lastTab = t }
     }
 
-    // Like a cable box: the app opens on the channel you were watching, once per launch, unless Siri asked for something.
-    // Back from the picture lands on Live as usual.
+    // Like a cable box: the app opens where you left off, once per launch, unless Siri asked for something: on the
+    // channel if one was playing when the app was closed, otherwise on the tab you were on.
     private static var resumed = false
     private func resumeLast() {
         guard !Self.resumed else { return }
         Self.resumed = true
-        guard Store.resumeLast, playback.item == nil, let id = Store.lastChannel,
+        guard Store.resumeLast, Store.wasWatching, playback.item == nil, let id = Store.lastChannel,
               let i = app.channels.firstIndex(where: { $0.id == id }) else { return }
         playback.item = .live(app.channels, i)
     }

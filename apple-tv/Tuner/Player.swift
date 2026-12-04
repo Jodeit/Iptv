@@ -162,12 +162,21 @@ struct PlayerView: View {
         }
         .onAppear {
             focus = .video
+            // Opened at launch (resuming the last channel) the picture isn't in the focus system yet, so that first
+            // assignment can be dropped and Back does nothing until something is pressed. Try again once it's up.
+            Task {
+                for _ in 0..<5 where focus == nil && !guideOpen {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    focus = .video
+                }
+            }
             UIApplication.shared.isIdleTimerDisabled = true
             play()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             vlc.stop()
+            Store.wasWatching = false // backed out to a menu → reopens on that menu
         }
     }
 
@@ -204,9 +213,11 @@ struct PlayerView: View {
         case .live(let list, let i):
             let ch = list[i]
             Store.lastChannel = ch.id
+            Store.wasWatching = true // closed from here → reopens on this channel
             if app.programmes(ch).isEmpty { app.epg.want(ch, client: app.client) }
             vlc.play(ch.sources)
         case .vod(let v, let at):
+            Store.wasWatching = false
             if let u = v.url { vlc.play([u], startAt: at) }
         }
         showInfo()
