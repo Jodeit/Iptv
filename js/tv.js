@@ -1154,7 +1154,7 @@ function initTV() {
   function suggestedTitles(kind) {
     if (!T().hasKind(kind)) return null;
     const idx = loadVodIndex(kind), have = suggestCache[kind];
-    if (have && idx.state === 'done' && have.n === idx.items.length) return have;
+    if (have && idx.state === 'done' && have.n === idx.items.length && have.meta === heroTrending()) return have; // (again once a TMDB key is added)
     if (!suggestLoading.has(kind)) {
       suggestLoading.add(kind);
       idx.promise.then(async ({ items }) => {
@@ -1162,9 +1162,14 @@ function initTV() {
         const picks = found?.length ? found.map((x) => x.item)
           : items.filter((it) => it.logo).sort((a, b) => (b.added || 0) - (a.added || 0) || (b.rating || 0) - (a.rating || 0)).slice(0, 12);
         const what = kind === 'series' ? 'shows' : 'movies';
-        suggestCache[kind] = { n: items.length, label: found?.length ? `Trending ${what} this week` : `New ${what}`, items: picks };
+        suggestCache[kind] = { n: items.length, meta: heroTrending(), label: found?.length ? `Trending ${what} this week` : `New ${what}`, items: picks };
       }).catch(() => {}).finally(() => {
         suggestLoading.delete(kind);
+        if (tab === 'dash' && screen() === 'home') {
+          const at = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+          renderBody(false);
+          if (at) bodyEl.querySelector(`.dash-tile[data-go="${at}"]`)?.focus({ preventScroll: true });
+        }
         if (tab === 'search' && !(bodyEl.querySelector('.tvh-search-input')?.value.trim())) {
           const a = document.activeElement, inRows = a?.closest?.('.tvh-search-results'), at = inRows ? +a.dataset.i : -1;
           drawSearchResults(); // the new titles go after the channels, so the card in focus keeps its place
@@ -1295,10 +1300,13 @@ function initTV() {
     }
     for (const kind of ['movie', 'series']) {
       if (!T().hasKind(kind)) continue;
+      // What you're part-way through; with nothing to pick up, this week's trending titles you have (newest without TMDB)
       const cont = contFor(kind).filter((x) => x.logo).slice(0, 3);
+      const tr = cont.length ? null : suggestedTitles(kind);
+      const pics = cont.length ? cont : (tr?.items || []).filter((x) => x.logo).slice(0, 3);
       tile(kind, `vodt ${kind}`, `<span class="dt-head">${ICONS[kind]}<b>${kind === 'movie' ? 'Movies' : 'Shows'}</b></span>
-        <span class="dt-posters">${cont.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
-        <small>${cont.length ? 'Pick up where you left off' : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
+        <span class="dt-posters">${pics.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
+        <small>${cont.length ? 'Pick up where you left off' : pics.length ? esc(tr.label.replace(/ this week$/, '')) : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
     }
     if (all.length) {
       const g = T().guide;
