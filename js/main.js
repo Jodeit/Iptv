@@ -869,18 +869,23 @@ function setChannels(channels, label, source = null, tid = 0) {
   dispatchEvent(new CustomEvent('tuner-playlist-loaded', { detail: { name: label, url: source?.url || '' } })); // the Tuner view's Settings follows it
 }
 
-// ---------- Back on the same channel after a refresh ----------
-// What is playing is kept in sessionStorage (this tab only), and when the page is reloaded the first playlist that
-// loads starts it again: a film or an episode from where it got to, a channel live. A new tab starts on the list as usual.
+// ---------- Back where you left off ----------
+// What is playing is kept in sessionStorage (this tab) and localStorage (this browser or TV). When the page is
+// reloaded, or the app or site is opened again, the first playlist that loads starts it again, like a cable box: a film
+// or an episode from where it got to, a channel live. Settings can turn the reopening off (tuner.resumeLast = '0');
+// a reload always resumes.
 const NOW_PLAYING = 'tuner.nowPlaying';
+const resumeOnOpen = () => { try { return localStorage.getItem('tuner.resumeLast') !== '0'; } catch { return true; } };
 let reloadResume = (() => {
   try {
-    if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return null;
-    return JSON.parse(sessionStorage.getItem(NOW_PLAYING) || 'null');
+    if (performance.getEntriesByType('navigation')[0]?.type === 'reload') return JSON.parse(sessionStorage.getItem(NOW_PLAYING) || 'null');
+    return resumeOnOpen() ? JSON.parse(localStorage.getItem(NOW_PLAYING) || 'null') : null;
   } catch { return null; }
 })();
 function rememberNowPlaying(ch) {
-  try { sessionStorage.setItem(NOW_PLAYING, JSON.stringify({ source: state.source?.url || null, ch })); } catch { /* full or blocked */ }
+  const v = JSON.stringify({ source: state.source?.url || null, ch });
+  try { sessionStorage.setItem(NOW_PLAYING, v); } catch { /* full or blocked */ }
+  try { localStorage.setItem(NOW_PLAYING, v); } catch { /* full or blocked */ }
 }
 function resumeAfterReload() {
   if (!state.channels.length || state.current) return;

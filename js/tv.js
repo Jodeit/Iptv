@@ -73,6 +73,7 @@ function initTV() {
   const tabsEl = home.querySelector('.tvh-tabs'), chipsEl = home.querySelector('.tvh-chips'), bodyEl = home.querySelector('.tvh-body'), infoEl = home.querySelector('.tvh-info');
 
   // ---------- State ----------
+  let menuViaBack = false;     // the menu on screen was opened by Back from the picture
   let tab = 'live';            // 'live' | 'phone' (Settings) | 'vod' (Movies and Shows) | 'search'
   let setSec = 'playlists';    // the Settings section showing
   let group = '';              // '' = all, FAV = favorites, else a group name
@@ -605,6 +606,7 @@ function initTV() {
   }
   // The selected Live tab toggles between the channel list and On Now when activated again.
   function goTab(k, toggleLive = false) {
+    if (k === 'live' || k === 'movie' || k === 'series' || k === 'search') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
     if (k === 'search') {
       if (tab === 'search') { markTabs(); return; }
       tab = 'search';
@@ -1050,7 +1052,14 @@ function initTV() {
     // The Quest app can show your room behind the menus (index.html); the wall colour applies when that's off.
     const quest = window.__tunerHeadset === 'quest-app';
     const clear = html.classList.contains('see-through');
-    bodyEl.innerHTML = `${quest ? `
+    let resume = true;
+    try { resume = localStorage.getItem('tuner.resumeLast') !== '0'; } catch { /* default */ }
+    bodyEl.innerHTML = `
+      <div class="set-resume">
+        <h3>When ${WEB ? 'Tuner' : 'the app'} opens</h3>
+        <div class="seg" id="resumeSeg"><button data-v="1" class="${resume ? 'active' : ''}">Where you left off</button><button data-v="0" class="${resume ? '' : 'active'}">The guide</button></div>
+        <p class="tvh-note">Where you left off starts what you were watching, or the tab you were on.</p>
+      </div>${quest ? `
       <div class="set-seethrough">
         <h3>Behind the menus</h3>
         <div class="seg" id="seeThroughSeg"><button data-v="1" class="${clear ? 'active' : ''}">Your room</button><button data-v="0" class="${clear ? '' : 'active'}">Wall colour</button></div>
@@ -1071,6 +1080,13 @@ function initTV() {
           <label class="tvh-wall-axis"><span>Lightness <output id="tvWallLightnessValue"></output></span><input id="tvWallLightness" type="range" min="0" max="100" step="1"></label>
         </div>
       </div>`;
+    for (const b of bodyEl.querySelectorAll('#resumeSeg button')) {
+      b.onclick = () => {
+        try { localStorage.setItem('tuner.resumeLast', b.dataset.v); } catch { /* this visit only */ }
+        renderBody(false);
+        bodyEl.querySelector(`#resumeSeg button[data-v="${b.dataset.v}"]`)?.focus();
+      };
+    }
     for (const b of bodyEl.querySelectorAll('#seeThroughSeg button')) {
       b.onclick = () => {
         const on = b.dataset.v === '1';
@@ -1262,6 +1278,7 @@ function initTV() {
   }
   function openHome(opts = {}) {
     if (screen() === 'setup') return;
+    menuViaBack = false;
     hideOsd();
     guideSession = (!WEB || QB) && !opts.menu && document.documentElement.classList.contains('tv-picture') && !!O().state.current; // the picture window is for the guide, not the main menu
     // From the picture you get the live guide; coming back from a title's page you stay where you were (Movies / Shows)
@@ -1299,7 +1316,7 @@ function initTV() {
       row?.scrollIntoView({ block: 'center' });
     });
   }
-  function closeHome() { closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode();
+  function closeHome() { menuViaBack = false; closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode();
     if (savedNav) { ({ tab, view, group, genre } = savedNav); savedNav = null; } document.activeElement?.blur?.(); }
   // A playlist can finish loading (or change after a sync) while Home is already open: rebuild instead of
   // leaving the old list on screen.
@@ -2068,7 +2085,19 @@ function initTV() {
   // With nothing playing, the useful screen is the channel list, not a black picture.
   async function settleOnHome() {
     for (let i = 0; i < 40 && !T().live().length && !O().state.channels.length; i++) await sleep(250);
-    if (screen() === 'player' && !O().state.current) { if (WEB && !O().state.channels.length) tab = 'phone'; openHome(); }
+    await sleep(300); // the playlist that just loaded may be starting what was playing when the app was last open
+    if (O().state.current) return;
+    if (screen() === 'player') {
+      if (WEB && !O().state.channels.length) tab = 'phone';
+      openHome();
+    }
+    // Back on the tab you were using (Movies, Shows, Search), unless Settings says open on the guide
+    let last = null;
+    try { last = localStorage.getItem('tuner.resumeLast') !== '0' ? localStorage.getItem('tuner.lastTab') : null; } catch { /* fine */ }
+    if (screen() === 'home' && tab === 'live' && last && last !== 'live' && tabsEl.querySelector(`.tvh-tab[data-tab="${last}"]`)) {
+      goTab(last);
+      tabsEl.querySelector(`.tvh-tab[data-tab="${last}"]`)?.focus();
+    }
   }
 
   // ---------- Keys ----------
@@ -2219,10 +2248,13 @@ function initTV() {
       // With a picture behind it, Back returns to the picture (no channel banner). With nothing playing there is
       // nowhere to return to, so Back leaves the app.
       if (!document.documentElement.classList.contains('tv-picture') || !O().state.current) return false;
+      // On the TV, Back twice from the picture leaves the app (it reopens on the same channel). In a browser there is
+      // no app to leave, so it returns to the picture.
+      if (!WEB && menuViaBack) { menuViaBack = false; return false; }
       closeHome();
       return true;
     }
-    if (s === 'player') { openHome({ menu: true }); return true; } // Back while watching opens the main menu (◀ opens the guide)
+    if (s === 'player') { openHome({ menu: true }); menuViaBack = true; return true; } // Back while watching opens the main menu (◀ opens the guide)
     return false;
   }
 
