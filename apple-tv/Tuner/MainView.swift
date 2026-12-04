@@ -108,8 +108,14 @@ struct ChipRow: View {
         .defaultFocus($focused, selected)
         // Like a cable guide: resting on a chip switches the row below, no click needed. Passing over chips on the way
         // to another one doesn't, so moving along the row stays quick.
-        .onChange(of: focused) { _, key in
+        .onChange(of: focused) { old, key in
             settle?.cancel()
+            // .defaultFocus only covers the first focus; moving up into the row lands on whichever chip is above the
+            // card, so entering from outside (old == nil) is sent on to the selected chip
+            if old == nil, let key, key != selected, chips.contains(where: { $0.0 == selected }) {
+                focused = selected
+                return
+            }
             guard followFocus, let key, key != selected else { return }
             settle = Task {
                 try? await Task.sleep(nanoseconds: 450_000_000)

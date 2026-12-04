@@ -88,6 +88,66 @@ final class TunerUITests: XCTestCase {
         press(.menu, "back-to-live", wait: 2)
     }
 
+    // The Live tab's Scoreboard: what game is on which channel
+    func testScoreboard() {
+        if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
+        for _ in 0..<5 { remote.press(.left) }
+        remote.press(.right)                         // Live
+        sleep(2)
+        remote.press(.down); sleep(1)                // into the grid
+        remote.press(.up); sleep(1)                  // chips
+        for _ in 0..<8 { remote.press(.left) }       // first chip: Scoreboard (switches on focus)
+        sleep(3)
+        note("scoreboard-top")
+        remote.press(.down); sleep(2)
+        remote.press(.right); sleep(1)               // off the league rail, onto the first game
+        // Play each tile for a moment: the info bar shows what the channel's guide says is on
+        let count = Int(ProcessInfo.processInfo.environment["TUNER_TILES"] ?? "9") ?? 9
+        for i in 0..<count {
+            note("tile-\(i)")
+            press(.select, "tile-\(i)-playing", wait: 4)
+            remote.press(.menu); sleep(3)
+            if i % 3 == 2 { remote.press(.down); sleep(1); remote.press(.left); remote.press(.left) } else { remote.press(.right) }
+            sleep(2)
+        }
+    }
+
+    // Live: up from the top row and Back from deep in the grid both land on the selected chip; then the Scoreboard's
+    // sport rail
+    func testLiveNavigation() {
+        if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
+        for _ in 0..<5 { remote.press(.left) }
+        remote.press(.right); sleep(2)               // Live tab
+        press(.down, "top-row", wait: 1)
+        press(.up, "up-from-top-row", wait: 1)       // expect: the selected chip
+        press(.down, "row-1", wait: 1)
+        for i in 2...5 { press(.down, "row-\(i)", wait: 1) }
+        press(.menu, "back-from-row-5", wait: 1)     // expect: the selected chip
+        for _ in 0..<8 { remote.press(.left) }        // to the first chip, Scoreboard
+        sleep(3)
+        note("scoreboard-chip")
+        press(.down, "into-scores", wait: 2)
+        press(.left, "rail", wait: 2)
+        for i in 1...4 { press(.down, "rail-\(i)", wait: 2) }
+        press(.right, "rail-to-games", wait: 2)
+        press(.menu, "back-to-chips", wait: 2)
+    }
+
+    // Reads every Scoreboard tile's label (game and channel) by walking the league rail
+    func testScoreboardTiles() {
+        if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
+        for _ in 0..<5 { remote.press(.left) }
+        remote.press(.right); sleep(2)
+        remote.press(.down); sleep(1); remote.press(.up); sleep(1)
+        for _ in 0..<8 { remote.press(.left) }
+        sleep(3)
+        // Every tile on the board, game and channel, in one read
+        for b in app.buttons.allElementsBoundByIndex where b.label.contains(", ") {
+            print("TUNER: tile \(b.label)")
+        }
+        note("board")
+    }
+
     func testGuideOverPicture() {
         note("launch")
         press(.down, "down-to-chips")

@@ -205,7 +205,21 @@ final class Sports: ObservableObject {
     // How many of the game's teams the programme names ("Notre Dame at Vanderbilt" → 2)
     static func mentions(_ g: Game, _ p: Programme) -> Int {
         let text = " \(p.title) \(p.description) ".lowercased()
+        if g.away == nil && g.home == nil {
+            // Golf: the event's own words ("Hero World Challenge" → "hero"), not the generic ones every event shares
+            let generic: Set<String> = ["world", "challenge", "championship", "tour", "open", "golf", "classic", "invitational",
+                                        "group", "presented", "the", "and", "cup", "series", "final"]
+            let words = g.title.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+                .filter { $0.count >= 4 && !generic.contains($0) }
+            return words.filter { text.contains($0) }.count
+        }
         return [g.away?.name, g.home?.name].compactMap { $0?.lowercased() }.filter { $0.count >= 3 && text.contains($0) }.count
+    }
+
+    // Catch-all channels for streaming services ("USA ESPN PLUS", "USA PRIME VIDEO") carry no guide and show a
+    // placeholder card, so a game listed on that service can't be put on them unless the channel name names it
+    static func isServiceChannel(_ ch: Channel) -> Bool {
+        re("\\b(plus|prime|peacock|paramount|disney|max|netflix|apple|dazn|fubo|hulu|sling|youtube)\\b|\\+|✦").test("\(ch.title) \(ch.name) \(ch.group)".lowercased())
     }
 
     // "College Football" → the game this channel is showing, if there's a confident match. A network can carry several
@@ -230,8 +244,16 @@ final class Sports: ObservableObject {
     // Whether this channel's guide agrees it's showing the game: the guide names the teams, or shows that league's
     // match, or has nothing at that time. A channel showing a different game or a non-sport programme doesn't count.
     func confirms(_ ch: Channel, _ g: Game, programme p: Programme?) -> Bool {
-        guard let p else { return true }
+        guard let p else {
+            // No guide entry: an event channel that names the game, or an ordinary network for a game that's on now or
+            // later. A finished game, or a streaming catch-all channel, can't be checked, so it isn't shown.
+            let named = Self.mentions(g, Programme(title: ch.name, description: "", start: .distantPast, stop: .distantFuture)) > 0
+            return named || (g.state != "post" && !Self.isServiceChannel(ch))
+        }
         if Self.mentions(g, p) > 0 { return true }
+        // A finished game only while the channel still shows it (the guide names it): otherwise playing the tile
+        // lands on whatever came after. Golf needs the event named too; any golf on the channel isn't enough.
+        if g.state == "post" || g.sport == "Golf" { return false }
         if g.state != "post", let m = match(ch, p) { return m.key == g.key }
         // No single match (finished, or several at once and none named): fine if it's that sport, not if it's the news
         return Self.sportOf(Self.leagueOf(p)) == g.sport
