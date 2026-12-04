@@ -77,7 +77,7 @@ export class FlatStage {
     this.screen = { set() {}, get: () => 0 };
     this.renderer = { xr: { isPresenting: false, getSession: () => null } };
     this.ambientOn = false;
-    this.setPlaceholder('Pick a channel');
+    this.setPlaceholder(''); // nothing to say until a channel is picked (it flashed at start-up on the TV)
   }
 
   setVideoActive(active) {
