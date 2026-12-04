@@ -881,6 +881,9 @@ function setChannels(channels, label, source = null, tid = 0) {
   state.channels = channels;
   state.group = '';
   rebuildLibrary();
+  // Started before the list came in (a resume at start-up): adopt the list's copy of the channel, so the guide, the
+  // channel list and the favourites recognise what's playing
+  if (state.current && kindOf(state.current) === 'live') { const same = channels.find((c) => c.id === state.current.id); if (same && same !== state.current) { state.current = same; markPlaying(); } }
   showAccount(source);
   resumeAfterReload();
   if (tid) trace.step(tid, 'list built', { channels: channels.length, shown: state.library.length, buildMs: Math.round(performance.now() - t0), vod: !!state.xlib });
@@ -2403,7 +2406,14 @@ if (interrupted && Date.now() - interrupted.at < 10 * 60 * 1000) {
   const msg = `Loading “${interrupted.name || 'the playlist'}” didn’t finish last time; the page reloaded, probably out of memory. Tap ↻ to try again.`;
   setStatus(msg);
   toast(msg, true);
-} else if (last?.url) loadPlaylistUrl(last.url, last.name, { fresh: false });
+} else if (last?.url) {
+  // Back on the channel you were watching straight away, while the playlist (and an Xtream panel's categories) load
+  // behind it, instead of waiting on the splash for the whole list first. Films and episodes still wait (their place
+  // in the list and their resume point come with it).
+  const saved = reloadResume;
+  if (saved?.ch?.url && saved.source === last.url && kindOf(saved.ch) === 'live') { reloadResume = null; play(saved.ch); }
+  loadPlaylistUrl(last.url, last.name, { fresh: false });
+}
 else if (last?.local && store.get('localText', null)) setChannels(parseM3U(store.get('localText', '')), last.local);
 else loadBuiltinDemo();
 
