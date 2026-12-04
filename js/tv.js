@@ -521,9 +521,16 @@ function initTV() {
   const tuning = el('div', 'tv-tuning hidden');
   tuning.innerHTML = '<i class="tv-spin"></i><b></b><small></small>';
   document.body.append(tuning);
-  let tuneFor = null, tuneAt = 0;
+  let tuneFor = null, tuneAt = 0, waitingFor = '';
   setInterval(() => {
     const c = O()?.state.current;
+    if (!c && waitingFor && screen() === 'player') {
+      ready();
+      tuning.querySelector('b').textContent = waitingFor;
+      tuning.querySelector('small').textContent = '';
+      tuning.classList.remove('hidden');
+      return;
+    }
     const show = !!c && !html.classList.contains('tv-picture') && !casting() && (screen() === 'player' || html.classList.contains('tv-booting'));
     if (c !== tuneFor) { tuneFor = c; tuneAt = Date.now(); }
     if (show) {
@@ -2758,7 +2765,8 @@ function initTV() {
 
   // With nothing playing, the useful screen is the channel list, not a black picture.
   async function settleOnHome() {
-    for (let i = 0; i < 40 && !T().live().length && !O().state.channels.length; i++) await sleep(250);
+    waitingFor = 'Loading your channels…'; // a card instead of a bare black screen while the playlist comes in
+    try { for (let i = 0; i < 40 && !T().live().length && !O().state.channels.length; i++) await sleep(250); } finally { waitingFor = ''; }
     await sleep(300); // the playlist that just loaded may be starting what was playing when the app was last open
     if (O().state.current) return;
     if (screen() === 'player') {
