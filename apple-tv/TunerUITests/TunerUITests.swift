@@ -12,7 +12,7 @@ final class TunerUITests: XCTestCase {
         continueAfterFailure = true
         app.launch()
         // Signed in and the channels loaded: the Live tab's chips are up
-        _ = app.buttons["On now"].waitForExistence(timeout: 60)
+        _ = app.buttons["On now"].waitForExistence(timeout: 20) // quick now the channel list is saved on the TV
         // ...and the guide is in, so the Live grid has cards
         let waiting = app.staticTexts["Waiting for the guide…"]
         let gone = NSPredicate(format: "exists == false")
@@ -53,6 +53,14 @@ final class TunerUITests: XCTestCase {
         press(.down, "down-1")
         press(.down, "down-2")
         press(.select, "play", wait: 6)
+    }
+
+    // Opens on the last channel; guide, then back twice should land on Live
+    func testGuideBack() {
+        note("launch")
+        press(.select, "open-guide", wait: 2)
+        press(.menu, "back-1", wait: 2)
+        press(.menu, "back-2", wait: 2)
     }
 
     func testGuideOverPicture() {
