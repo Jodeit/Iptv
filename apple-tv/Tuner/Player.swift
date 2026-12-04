@@ -127,9 +127,10 @@ struct PlayerView: View {
             status
             // The picture's own focus target: takes the remote while the guide is closed. With the guide open it steps
             // aside so clicks and swipes reach the guide's buttons.
+            if !guideOpen {
             Color.clear
                 .contentShape(Rectangle())
-                .focusable(!guideOpen)
+                .focusable()
                 .focused($focus, equals: .video)
                 .onTapGesture { if case .live = item { openGuide() } else { vlc.togglePause(); showInfo() } }
                 .onMoveCommand { dir in
@@ -142,6 +143,7 @@ struct PlayerView: View {
                     default: showInfo()
                     }
                 }
+            }
             if guideOpen {
                 MiniGuide(genre: $guideGenre, current: currentChannel) { list, i in
                     item = .live(list, i)
@@ -216,14 +218,19 @@ struct PlayerView: View {
         play()
     }
 
+    // The picture's focus layer leaves the view while the guide is open, so focus can only land in the guide
     private func openGuide() {
-        withAnimation { guideOpen = true }
+        focus = nil
         infoVisible = false
+        withAnimation { guideOpen = true }
     }
 
     private func closeGuide() {
         withAnimation { guideOpen = false }
-        focus = .video
+        Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            focus = .video
+        }
         showInfo()
     }
 
@@ -239,6 +246,11 @@ struct PlayerView: View {
 
 // The guide over the picture: genre chips and a row of what's on, YouTube TV style
 struct MiniGuide: View {
+    private func startCard(board: [ScoreRow], items: [NowItem]) -> String? {
+        let ids = genre == LiveView.scores ? board.map { $0.channel.id } : items.map { $0.channel.id }
+        return current.flatMap { c in ids.first { $0 == c.id } } ?? ids.first
+    }
+
     @EnvironmentObject var app: AppModel
     @Binding var genre: String
     let current: Channel?
@@ -255,9 +267,9 @@ struct MiniGuide: View {
         if !app.favoriteChannels.isEmpty { chips.append((LiveView.favs, "★ Favourites")) }
         chips += app.genreCounts().map { ($0.0, $0.0) }
         return VStack(alignment: .leading, spacing: 10) {
-            ChipRow(chips: chips, selected: $genre)
+            ChipRow(chips: chips, selected: $genre, followFocus: true)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 30) {
+                HStack(spacing: 30) { // not lazy: every card exists, so focus can go to the playing one
                     if genre == LiveView.scores {
                         let list = board.map { $0.channel }
                         ForEach(Array(board.enumerated()), id: \.element.id) { i, row in
@@ -280,10 +292,12 @@ struct MiniGuide: View {
         }
         .padding(.bottom, 40)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .center))
-        .onAppear {
-            // Start on the channel that's playing, else the first card
-            let ids = genre == LiveView.scores ? board.map { $0.channel.id } : items.map { $0.channel.id }
-            card = current.flatMap { c in ids.first { $0 == c.id } } ?? ids.first
+        .focusSection()
+        .defaultFocus($card, startCard(board: board, items: items))
+        .task {
+            // Once the cards are in the focus system: start on the channel that's playing, else the first card
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            card = startCard(board: board, items: items)
         }
     }
 }

@@ -67,6 +67,8 @@ struct MainView: View {
 struct ChipRow: View {
     let chips: [(String, String)] // key, label
     @Binding var selected: String
+    var followFocus = false // switch on focus (live rows) instead of on click
+    @FocusState private var focused: String?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -77,6 +79,7 @@ struct ChipRow: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(c.0 == selected ? .accentColor : nil)
+                    .focused($focused, equals: c.0)
                 }
             }
             .padding(.horizontal, 60)
@@ -84,6 +87,8 @@ struct ChipRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .focusSection()
+        // Like a cable guide: landing on a chip switches the row below, no click needed
+        .onChange(of: focused) { _, key in if followFocus, let key, key != selected { selected = key } }
     }
 }
 
@@ -105,7 +110,7 @@ struct LiveView: View {
         if !app.favoriteChannels.isEmpty { chips.append((Self.favs, "★ Favourites")) }
         chips += counts.map { ($0.0, "\($0.0) \($0.1)") }
         return VStack(alignment: .leading, spacing: 0) {
-            ChipRow(chips: chips, selected: $genre)
+            ChipRow(chips: chips, selected: $genre, followFocus: true)
             if !app.guideState.isEmpty {
                 Text(app.guideState).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 60)
             }
