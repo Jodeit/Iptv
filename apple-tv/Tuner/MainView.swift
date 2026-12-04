@@ -226,19 +226,86 @@ struct NowCard: View {
     }
 }
 
+// The scoreboard, a section per sport, with a rail of sport icons down the left: landing on an icon scrolls to that
+// sport, so a long night of games is a few presses from end to end.
 struct ScoreGrid: View {
     let board: [ScoreRow]
     let play: (Channel) -> Void
+    @FocusState private var rail: String?
+    @FocusState private var tile: String?
+    @State private var showing = ""
+
+    static func icon(_ sport: String) -> String {
+        switch sport {
+        case "Football": return "football.fill"
+        case "Basketball": return "basketball.fill"
+        case "Baseball": return "baseball.fill"
+        case "Hockey": return "hockey.puck.fill"
+        case "Soccer": return "soccerball"
+        case "Golf": return "figure.golf"
+        default: return "sportscourt.fill"
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
-                ForEach(board) { row in
-                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
-                        .buttonStyle(.card)
+        var sports: [String] = []
+        for r in board where !sports.contains(r.game.sport) { sports.append(r.game.sport) }
+        return ScrollViewReader { proxy in
+            HStack(alignment: .top, spacing: 0) {
+                if sports.count > 1 {
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            ForEach(sports, id: \.self) { sport in
+                                let n = board.filter { $0.game.sport == sport }.count
+                                Button { showing = sport; withAnimation { proxy.scrollTo(sport, anchor: .top) } } label: {
+                                    VStack(spacing: 6) {
+                                        Image(systemName: Self.icon(sport)).font(.system(size: 40))
+                                        Text("\(sport) \(n)").font(.caption2).lineLimit(1).fixedSize()
+                                    }
+                                    .frame(width: 150, height: 110)
+                                }
+                                .buttonStyle(.card)
+                                .opacity(showing == sport || rail == sport ? 1 : 0.6)
+                                .focused($rail, equals: sport)
+                            }
+                        }
+                        .padding(.vertical, 30).padding(.leading, 60).padding(.trailing, 20)
+                    }
+                    .frame(width: 240)
+                    .focusSection()
+                    .defaultFocus($rail, showing.isEmpty ? sports.first : showing)
                 }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(sports, id: \.self) { sport in
+                            HStack(spacing: 14) {
+                                Image(systemName: Self.icon(sport))
+                                Text(sport)
+                            }
+                            .font(.title3).bold().id(sport)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
+                                ForEach(board.filter { $0.game.sport == sport }) { row in
+                                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
+                                        .buttonStyle(.card)
+                                        .focused($tile, equals: row.id)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.leading, sports.count > 1 ? 20 : 60).padding(.trailing, 60).padding(.vertical, 30)
+                }
+                .focusSection()
             }
-            .padding(.horizontal, 60).padding(.vertical, 30)
+            // The rail follows the game you're on
+            .onChange(of: tile) { _, id in
+                if let id, let r = board.first(where: { $0.id == id }) { showing = r.game.sport }
+            }
+            // Resting on an icon brings its sport to the top
+            .onChange(of: rail) { _, sport in
+                guard let sport else { return }
+                showing = sport
+                withAnimation { proxy.scrollTo(sport, anchor: .top) }
+            }
         }
     }
 }
