@@ -235,10 +235,10 @@ export class Profiles {
   }
 
   // ---------- Server ----------
-  async api(path, { method = 'GET', body } = {}) {
+  async api(path, { method = 'GET', body, headers } = {}) {
     const res = await fetch(new URL(path, this.apiBase()), {
       method,
-      headers: body ? { 'content-type': 'application/json' } : undefined,
+      headers: body || headers ? { ...(body ? { 'content-type': 'application/json' } : {}), ...headers } : undefined,
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
     });
@@ -425,7 +425,7 @@ export class Profiles {
     return { code: r.data.code, expiresIn: r.data.expiresIn, privateKey: pair.privateKey };
   }
 
-  // Poll until a phone answers ({ token, name }; the caller decides whether to accept it with join()),
+  // Poll until a phone answers ({ token, name, session? }; the caller decides whether to accept it with join()),
   // the code expires (null) or `signal` aborts.
   async tvWait({ code, expiresIn, privateKey }, signal) {
     const until = Date.now() + expiresIn * 1000;
@@ -438,7 +438,12 @@ export class Profiles {
       if (!r.ok || !r.data?.blob) continue;
       this.api(`tv/${code}`, { method: 'DELETE' }).catch(() => {});
       const pt = await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, b64u.dec(r.data.blob));
-      return JSON.parse(dec.decode(pt));
+      const got = JSON.parse(dec.decode(pt));
+      // A signed-in phone also sends an account session, so this TV follows the whole account (js/account.js)
+      if (r.data.sessionBlob) {
+        try { got.session = dec.decode(await subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, b64u.dec(r.data.sessionBlob))); } catch { /* profile only */ }
+      }
+      return got;
     }
     return null;
   }
@@ -454,8 +459,9 @@ export class Profiles {
     return r.ok ? (r.data.tvs || []).map((t) => t.code) : [];
   }
 
-  // Phone side: send the active profile to the TV showing `code`.
-  async tvOffer(code) {
+  // Phone side: send the active profile to the TV showing `code`. With `session` (this phone is signed in),
+  // the server also gives the TV an account session of its own.
+  async tvOffer(code, { session } = {}) {
     const p = this.active();
     if (!p) throw new Error('No profile selected');
     if (!subtle) throw new Error('Linking needs a secure (https) connection.');
@@ -466,7 +472,9 @@ export class Profiles {
     if (!got.ok) throw new Error(got.data?.error || `HTTP ${got.status}`);
     const pub = await subtle.importKey('spki', b64u.dec(got.data.pub), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
     const blob = b64u.enc(await subtle.encrypt({ name: 'RSA-OAEP' }, pub, enc.encode(JSON.stringify({ token: p.token, name: p.name }))));
-    const r = await this.api(`tv/${clean}`, { method: 'POST', body: { blob } });
+    const r = await this.api(`tv/${clean}`, session
+      ? { method: 'POST', body: { blob, account: true }, headers: { authorization: `Bearer ${session}` } }
+      : { method: 'POST', body: { blob } });
     if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
     return p.name;
   }

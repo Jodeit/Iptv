@@ -16,14 +16,17 @@
 // Linking a TV (the TV has no keyboard, so it asks and the phone answers):
 //   POST   /api/tv                     { pub } → { code, expiresIn }   TV registers a one-time public key
 //   GET    /api/tv                     → { tvs: [{ code }] }           TVs waiting on the caller's own network (same public IP)
-//   GET    /api/tv/:code               → { pub, blob? } | 404          phone reads the key; TV polls for the blob
-//   POST   /api/tv/:code               { blob } → 204                  phone leaves the profile token, RSA-encrypted to `pub`
+//   GET    /api/tv/:code               → { pub, blob?, sessionBlob? } | 404  phone reads the key; TV polls for the blob
+//   POST   /api/tv/:code               { blob, account? } → 204        phone leaves the profile token, RSA-encrypted to `pub`
+//                                                                       (with account: true and a Bearer session, the
+//                                                                       TV also gets sessionBlob: an account session
+//                                                                       RSA-encrypted to `pub`, see accounts.js)
 //   DELETE /api/tv/:code               → 204                           TV cleans up
 // The token only ever sits here encrypted to a key that never left the TV.
 //
 // `store` is { get(key) → string|null, put(key, value, ttlSeconds?), delete(key) }.
 
-import { handleAccountApi } from './accounts.js';
+import { handleAccountApi, tvSessionBlob } from './accounts.js';
 
 const ID_RE = /^[0-9a-f]{64}$/;
 const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // no 0/O/1/I/L lookalikes
@@ -143,7 +146,10 @@ export async function handleProfileApi({ method, path, body, ip, authorization }
     if (method === 'POST') {
       if (entry.blob) return json(409, { error: 'this TV was already linked' });
       if (typeof body?.blob !== 'string' || body.blob.length > 2000) return json(400, { error: 'bad data' });
-      await store.put(key, JSON.stringify({ pub: entry.pub, blob: body.blob }), 300);
+      // A signed-in phone also gives the TV its own account session (see accounts.js)
+      let sessionBlob = null;
+      if (body.account) { try { sessionBlob = await tvSessionBlob(authorization, entry.pub, store, opts); } catch { sessionBlob = null; } }
+      await store.put(key, JSON.stringify({ pub: entry.pub, blob: body.blob, ...(sessionBlob ? { sessionBlob } : {}) }), 300);
       return json(204, null);
     }
     return json(405, { error: 'method not allowed' });

@@ -2044,7 +2044,10 @@ function initTV() {
         if (!got) { p.tvCancel(req.code); liveCode = null; continue; } // expired (new code next round) or Skip pressed
         liveCode = null;
         if (await confirmLink(got.name)) {
-          try { await p.join(got.token, got.name); } catch (e) {
+          try {
+            await p.join(got.token, got.name);
+            if (got.session) await O().account?.adoptSession(got.session); // linked by a signed-in phone: follow the whole account
+          } catch (e) {
             renderSetup(`<h1>Couldn’t link</h1><p class="muted">${esc(e.message)}</p>`);
             await sleep(5000);
           }

@@ -26,6 +26,13 @@ export class Account {
     this.clientId = null;
     this.busy = null;
     this.timer = 0;
+    this.lastRefresh = 0;
+    // Pick up profiles added on other devices (a TV can sit open for days)
+    if (typeof document === 'undefined') return; // tests
+    addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && Date.now() - this.lastRefresh > 5 * 60 * 1000) this.refresh();
+    });
+    setInterval(() => { if (document.visibilityState === 'visible') this.refresh(); }, 30 * 60 * 1000);
   }
 
   get session() { return read('session', null); }
@@ -114,9 +121,18 @@ export class Account {
     this.onChange();
   }
 
+  // A TV linked by a signed-in phone gets its own session that way (see Profiles.tvWait).
+  async adoptSession(session) {
+    if (!session) return;
+    write('session', session);
+    remove('signedOut');
+    await this.refresh();
+  }
+
   // Fetch the account and bring this device in step with it.
   async refresh() {
     if (!this.signedIn) return;
+    this.lastRefresh = Date.now();
     try {
       const r = await this.api('account');
       if (r.status === 401) { remove('session'); remove('account'); this.onChange(); return; }

@@ -2148,12 +2148,15 @@ const fmtCode = (c) => `${c.slice(0, 4)} ${c.slice(4)}`;
 
 async function linkTv(code) {
   if (!profiles.active()) {
-    const name = prompt('The TV will share a profile with this phone, so playlists you add here show up there. Name the profile:', 'Home')?.trim();
+    // Signed in: no questions, the TV gets the account anyway. Otherwise ask for a name.
+    const name = account.signedIn ? 'Home' : prompt('The TV will share a profile with this phone, so playlists you add here show up there. Name the profile:', 'Home')?.trim();
     if (!name) return;
     await profiles.create(name, { copyCurrent: true });
   }
-  const name = await profiles.tvOffer(code);
-  toast(`Sent “${name}” to the TV. Approve it on the TV screen.`);
+  const name = await profiles.tvOffer(code, { session: account.session });
+  toast(account.signedIn
+    ? `Sent your account to the TV. Approve it on the TV screen.`
+    : `Sent “${name}” to the TV. Approve it on the TV screen.`);
   tvDismissed.add(code.toUpperCase().replace(/[^0-9A-Z]/g, ''));
   scannedTv = '';
   renderTvs();
@@ -2432,7 +2435,7 @@ gallery.app.onClosed = (viaBack) => { for (const f of vodClosedListeners) f(viaB
 
 // Debug handle for the console.
 window.o3xr = {
-  theater, vrPanel, state, settings, profiles, gallery, ratings, similar, loadPlaylist: loadPlaylistUrl,
+  theater, vrPanel, state, settings, profiles, account, gallery, ratings, similar, loadPlaylist: loadPlaylistUrl,
   // What js/tv.js needs to drive the app without its phone-style chrome.
   tv: {
     video,

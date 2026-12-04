@@ -101,3 +101,26 @@ test('sessions expire', async () => {
   assert.equal(await verifySession(s, 'k'), null);
   assert.equal(await verifySession(await signSession('c'.repeat(64), 'k'), 'k'), 'c'.repeat(64));
 });
+
+test('a signed-in phone linking a TV hands the TV its own account session', async () => {
+  const store = memStore();
+  const signIn = await call(store, { method: 'POST', path: '/api/auth/google', body: { credential: await googleToken({}) } });
+  await call(store, { method: 'POST', path: '/api/account/profiles', authorization: `Bearer ${signIn.body.session}`, body: { add: [{ token: 'tokA', name: 'Home' }] } });
+
+  const tv = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['encrypt', 'decrypt']);
+  const pub = b64u(await crypto.subtle.exportKey('spki', tv.publicKey));
+  const { body: { code } } = await call(store, { method: 'POST', path: '/api/tv', body: { pub } });
+
+  // Not signed in (or no account flag): just the profile blob, as before
+  const plain = await call(store, { method: 'POST', path: `/api/tv/${code}`, body: { blob: 'x', account: true } });
+  assert.equal(plain.status, 204);
+  assert.equal((await call(store, { method: 'GET', path: `/api/tv/${code}` })).body.sessionBlob, undefined);
+
+  const { body: { code: code2 } } = await call(store, { method: 'POST', path: '/api/tv', body: { pub } });
+  await call(store, { method: 'POST', path: `/api/tv/${code2}`, authorization: `Bearer ${signIn.body.session}`, body: { blob: 'x', account: true } });
+  const got = await call(store, { method: 'GET', path: `/api/tv/${code2}` });
+  assert.equal(got.body.blob, 'x');
+  const session = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, tv.privateKey, Buffer.from(got.body.sessionBlob, 'base64url')));
+  const acct = await call(store, { method: 'GET', path: '/api/account', authorization: `Bearer ${session}` });
+  assert.deepEqual(acct.body.profiles, [{ token: 'tokA', name: 'Home' }]);
+});

@@ -97,6 +97,21 @@ export async function handleAccountApi({ method, path, body, authorization }, st
 
 const publicView = ({ removed, ...a }) => a;
 
+// ---------- Linking a TV to the account ----------
+// A signed-in phone that answers a TV's code can also hand the TV a session of its own, so the TV follows the
+// account (every profile, including ones added later). The session is RSA-encrypted to the TV's one-time key,
+// like the profile token, so the server never leaves it readable in storage. Returns null when there's nothing
+// to add (phone not signed in, or sign-in not set up), so plain profile linking carries on as before.
+export async function tvSessionBlob(authorization, pub, store, opts) {
+  if (!authConfigured(opts.auth) || !authorization) return null;
+  const secret = opts.auth.secret || await storedSecret(store, opts);
+  const id = await verifySession(String(authorization).replace(/^Bearer\s+/i, ''), secret);
+  if (!id) return null;
+  const session = await signSession(id, secret);
+  const key = await crypto.subtle.importKey('spki', b64u.dec(pub), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  return b64u.enc(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, enc.encode(session)));
+}
+
 // ---------- Account storage ----------
 // Same optimistic-concurrency record as a profile (inside a Durable Object on Cloudflare), so two devices
 // signing in at once can't drop each other's profiles.
