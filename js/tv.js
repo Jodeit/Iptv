@@ -1238,6 +1238,7 @@ function initTV() {
     }
     return `<span class="sp-d-league">${esc(g.league)}</span>${body}${g.leaderboard ? `<div class="sp-watchlist">${watch}</div>` : ''}`;
   }
+  const SP_SHORT = { "Men's College Basketball": "NCAA Men's", "Women's College Basketball": "NCAA Women's" };
   function renderSports() {
     sports.wantAll(); ensureGuide(); computeNow();
     const games = spGames();
@@ -1249,7 +1250,8 @@ function initTV() {
     if (spLeague === SP_LIVE && !liveN) spLeague = '';
     const shown = games.filter((g) => !spLeague || (spLeague === SP_LIVE ? g.live : g.league === spLeague));
     if (!shown.some((g) => g.key === spKey)) spKey = (shown.find((g) => g.live) || shown[0])?.key || '';
-    const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}"><b>${esc(label)}</b><small>${live ? `<i></i>${live} live · ` : ''}${n}</small></button>`;
+    // One line per league: the name (shortened where ESPN's is long) and its count, with a green dot when a game is on
+    const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}" title="${esc(label)}"><b>${esc(SP_SHORT[label] || label)}</b><small>${live ? `<i></i>` : ''}${n}</small></button>`;
     bodyEl.className = 'tvh-body sports';
     bodyEl.innerHTML = `<nav class="sp-rail">${lg('', 'All games', games.length, liveN)}${liveN ? lg(SP_LIVE, 'Live now', liveN, 0) : ''}${leagues.map((l) => lg(l.name, l.name, l.n, l.live)).join('')}</nav>
       <div class="sp-games">${shown.length ? shown.map(spCard).join('') : `<p class="sp-none">${sports.allGames().length || games.length ? 'Nothing here right now' : 'Loading today’s games…'}</p>`}</div>

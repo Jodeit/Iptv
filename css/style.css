@@ -1689,12 +1689,15 @@ html.theme-dark .dash-tile.live { background: radial-gradient(120% 140% at 0% 0%
 .dash-tile .dt-head b { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- Sports: leagues | games | the game (v0.34) ---------- */
-.tvh-body.sports { display: grid; grid-template-columns: minmax(170px, 15vw) minmax(0, 1fr) minmax(300px, 30vw); gap: 18px; padding: 18px 20px; align-items: start; }
-.sp-rail, .sp-games, .sp-detail { max-height: calc(100vh - var(--sp-top, 150px)); overflow-y: auto; scrollbar-width: none; padding: 4px; }
-.sp-rail { display: grid; gap: 6px; }
-.sp-lg { display: grid; text-align: left; gap: 2px; padding: 11px 14px; border-radius: 14px; border: 2px solid transparent; background: transparent; color: var(--ink-2); cursor: pointer; }
-.sp-lg b { font-size: 16px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sp-lg small { font-size: 12.5px; color: var(--ink-3); }
+/* The page itself never scrolls: each column scrolls inside the body, so a focus move can't push the tops out of view */
+.tvh-body.sports { display: grid; grid-template-columns: minmax(190px, 17vw) minmax(0, 1fr) minmax(300px, 30vw); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 14px 16px; align-items: start; overflow: hidden; }
+.sp-rail, .sp-games, .sp-detail { max-height: 100%; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.sp-rail::-webkit-scrollbar, .sp-games::-webkit-scrollbar, .sp-detail::-webkit-scrollbar { display: none; }
+.sp-rail, .sp-games { padding: 4px; scroll-padding: 8px 0; }
+.sp-rail { display: grid; gap: 2px; align-content: start; }
+.sp-lg { display: flex; align-items: center; gap: 8px; min-width: 0; text-align: left; padding: 7px 10px; border-radius: 11px; border: 2px solid transparent; background: transparent; color: var(--ink-2); cursor: pointer; }
+.sp-lg b { flex: 1; min-width: 0; font-size: 15px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-lg small { flex: none; font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .sp-lg small i, .sp-live i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #3ccf6e; box-shadow: 0 0 6px #3ccf6e; margin-right: 6px; vertical-align: 1px; }
 .sp-lg.on { background: rgba(0,0,0,.07); }
 .sp-lg:focus, .sp-lg:hover { border-color: var(--blue); outline: none; }
@@ -1772,12 +1775,13 @@ html.theme-dark .sp-watch { background: rgba(255,255,255,.07); }
 html.theme-dark .sp-watch img, html.theme-dark .sp-watch i { background: rgba(255,255,255,.08); }
 html.theme-dark .sp-watch.first { background: #fff; color: #111; }
 html.theme-dark .sp-watch.first i { background: rgba(0,0,0,.08); color: #333; }
-@media (max-height: 600px) { .tvh-body.sports { padding: 10px 12px; gap: 12px; --sp-top: 110px; } .sp-games { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 9px; } .sp-card { padding: 9px 11px; gap: 4px; } .sp-team b { font-size: 15px; } .sp-team strong { font-size: 18px; } .sp-lg { padding: 7px 10px; } .sp-detail { padding: 12px; gap: 9px; } .sp-d-team img, .sp-d-team i { width: 40px; height: 40px; } .sp-d-score b { font-size: 30px; } }
+@media (max-height: 600px) { .tvh-body.sports { padding: 10px 12px; gap: 12px; } .sp-games { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 9px; } .sp-card { padding: 9px 11px; gap: 4px; } .sp-team b { font-size: 15px; } .sp-team strong { font-size: 18px; } .sp-lg { padding: 6px 9px; } .sp-lg b { font-size: 14px; } .sp-detail { padding: 12px; gap: 9px; } .sp-d-team img, .sp-d-team i { width: 40px; height: 40px; } .sp-d-score b { font-size: 30px; } }
 @media (max-width: 900px) and (min-height: 601px) {
   .tvh-body.sports { grid-template-columns: minmax(0, 1fr); padding: 12px; }
   .sp-rail { display: flex; flex-wrap: wrap; overflow: visible; max-height: none; gap: 6px; }
   .sp-lg { padding: 7px 12px; }
-  .tvh-body.sports { align-content: start; }
+  .tvh-body.sports { align-content: start; overflow-y: auto; grid-template-rows: none; }
+  .sp-rail, .sp-games, .sp-detail { min-height: auto; }
   .sp-lg { flex: none; }
   .sp-games, .sp-detail { max-height: none; overflow: visible; }
   .sp-games { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
