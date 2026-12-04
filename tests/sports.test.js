@@ -42,3 +42,19 @@ test('a programme that names the teams picks that game, and another game or the 
   assert.equal(confirms(ch, g, { title: 'SportsCenter', desc: 'News and highlights', start: 0, stop: 1 }), false);
   assert.equal(confirms(ch, g, { title: 'NFL Football', desc: 'Bears at Packers', start: 0, stop: 1 }), false);
 });
+
+test('finished games, golf and streaming catch-alls need the guide or channel name to agree', async () => {
+  const { isServiceChannel } = await import('../js/sports.js');
+  assert.equal(isServiceChannel({ name: 'USA ESPN PLUS', group: 'USA SPORTS' }), true);
+  assert.equal(isServiceChannel({ name: 'USA PRIME VIDEO', group: '' }), true);
+  assert.equal(isServiceChannel({ name: 'ESPN 2', group: 'USA SPORTS' }), false);
+  const fin = { key: 'k', when: 'final', sport: 'Basketball', away: { name: 'Duke' }, home: { name: 'South Carolina' } };
+  assert.equal(confirms({ name: 'ESPN' }, fin, { title: 'College Basketball', desc: 'Notre Dame at Vanderbilt', start: 0, stop: 1 }), false);
+  assert.equal(confirms({ name: 'ESPN' }, fin, null), false);
+  const golf = { key: 'g', when: 'live', sport: 'Golf', title: 'Hero World Challenge' };
+  assert.equal(mentions(golf, { title: 'PGA Tour Golf', desc: 'Hero World Challenge, third round' }), 1);
+  assert.equal(confirms({ name: 'Golf Channel' }, golf, { title: 'Golf', desc: 'Australian Open, Melbourne', start: 0, stop: 1 }), false);
+  const live = { key: 'l', when: 'live', sport: 'Hockey', away: { name: 'Blackhawks' }, home: { name: 'Predators' } };
+  assert.equal(confirms({ name: 'USA ESPN PLUS', group: '' }, live, null), false);
+  assert.equal(confirms({ name: 'Scripps Sports', group: '' }, live, null), true);
+});

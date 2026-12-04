@@ -187,36 +187,57 @@ const chKey = (ch) => {
   if (/\bPLUS\b|\+/i.test(String(ch.group || '')) && !k.endsWith('plus')) k += 'plus';
   return k;
 };
+// Every game on today's boards (and tomorrow's once asked for), once each, in gamesFor's shape
+export function allGames() {
+  const seen = new Set(), out = [];
+  for (const list of games().values()) for (const e of list) {
+    const key = `${e.title}|${e.start}`;
+    if (!seen.has(key)) { seen.add(key); out.push(entry(e)); }
+  }
+  return out;
+}
 // Every game this channel is carrying: live, later today, finished, and tomorrow's. [] if none.
 export function gamesFor(ch) {
-  const list = games().get(chKey(ch)) || [];
-  return list.map((e) => ({
+  return (games().get(chKey(ch)) || []).map(entry);
+}
+function entry(e) {
+  return ({
     key: `${e.title}|${e.start}`,
     title: e.title, when: e.when, sport: e.sport, league: e.league, leagueRank: e.leagueRank, leaderboard: e.leaderboard, standings: e.standings,
     live: e.when === 'live', start: e.start, away: e.away, home: e.home, odds: e.odds,
     period: e.leaderboard ? e.detail : e.when === 'live' ? e.detail : e.when === 'final' ? e.detail || 'Final' : `Starts ${dayClock(e.start)}`,
     status: e.leaderboard ? `${e.detail}|${e.standings.map((p) => `${p.position}:${p.score}`).join(',')}` : e.when === 'live' ? [e.detail, e.score].filter(Boolean).join(' · ') : e.when === 'final' ? [e.detail || 'Final', e.score].filter(Boolean).join(' · ') : `starts ${dayClock(e.start)}`,
-  }));
+  });
 }
 export const onChange = (f) => { listeners.add(f); };
 
 // Whether the channel's guide agrees it's showing this game (a gamesFor entry) at game time: it names the teams, or it
 // is that sport and doesn't point at another game, or there's no guide then. A different game or the news doesn't count.
 export function confirms(ch, g, p) {
-  if (!p) return true;
+  if (!p) return mentions(g, { title: ch?.name || '' }) > 0 || (g.when !== 'final' && !isServiceChannel(ch));
   if (mentions(g, p) > 0) return true;
-  if (g.when !== 'final') {
-    const m = match(ch, p);
-    if (m) return m.keys.includes(g.key);
-  }
+  // A finished game only while the channel still shows it; golf needs the event named, any golf isn't enough
+  if (g.when === 'final' || g.sport === 'Golf') return false;
+  const m = match(ch, p);
+  if (m) return m.keys.includes(g.key);
   return sportOf(leagueOf(p)) === g.sport;
 }
 
-// How many of a game's teams the programme names ("Notre Dame at Vanderbilt" → 2)
+// How many of a game's teams the programme names ("Notre Dame at Vanderbilt" → 2). Golf: the event's own words
+// ("Hero World Challenge" → "hero"), not the generic ones every event shares.
+const GOLF_GENERIC = new Set(['world', 'challenge', 'championship', 'tour', 'open', 'golf', 'classic', 'invitational', 'group', 'presented', 'the', 'and', 'cup', 'series', 'final']);
 export function mentions(e, p) {
   const text = ` ${p?.title || ''} ${p?.desc || ''} `.toLowerCase();
+  if (!e?.away && !e?.home) {
+    const words = String(e?.title || '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4 && !GOLF_GENERIC.has(w));
+    return words.filter((w) => text.includes(w)).length;
+  }
   return [e?.away?.name, e?.home?.name].filter((n) => n && n.length >= 3 && text.includes(n.toLowerCase())).length;
 }
+// Catch-all channels for streaming services ("USA ESPN PLUS", "USA PRIME VIDEO") carry no guide and show a placeholder
+// card, so a game on that service only goes on one when the channel name names it
+export const isServiceChannel = (ch) => /\b(plus|prime|peacock|paramount|disney|max|netflix|apple|dazn|fubo|hulu|sling|youtube)\b|\+|✦/i
+  .test(`${ch?.clean || ''} ${ch?.name || ''} ${ch?.group || ''}`);
 
 // The game(s) this channel is showing for this programme. A network can carry several games at once (regional NFL on
 // CBS and FOX, college games on ABC), so a game whose teams the guide names wins; otherwise the live ones, else the

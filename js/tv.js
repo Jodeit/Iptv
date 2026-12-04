@@ -204,12 +204,29 @@ function initTV() {
       for (const g of sports.gamesFor(ch)) {
         if (g.when === 'tomorrow' && !showTomorrow) continue;
         // Only where the channel's own guide agrees (a network carrying several games shows each on the right feed)
-        if (g.when !== 'tomorrow' && !sports.confirms(ch, g, T().guide.peek(ch, g.when === 'live' ? t : g.start + 60_000)?.now)) continue;
-        // The same game can be on two of your channels ("ESPN" and "ESPN 1"): keep one, preferring the numbered feed
-        const rank = /\b1$/.test(ch.clean || cleanName(ch.name)) ? 2 : 1;
+        // Live and finished games are checked against what's on now, since that's what playing the tile shows
+        const p = g.when === 'tomorrow' ? null : T().guide.peek(ch, g.when === 'live' || g.when === 'final' ? t : g.start + 60_000)?.now;
+        if (g.when !== 'tomorrow' && !sports.confirms(ch, g, p)) continue;
+        // The same game can be on two of your channels ("ESPN" and "ESPN 1"): keep one, preferring a guide that names
+        // the teams, then the numbered feed
+        const rank = (p && sports.mentions(g, p) > 0 ? 10 : 0) + (/\b1$/.test(ch.clean || cleanName(ch.name)) ? 2 : 1);
         const had = best.get(g.key);
         if (!had || rank > had.rank) best.set(g.key, { ch, g, rank });
       }
+    }
+    // A channel shows one live game: with several (a regional network carrying two NHL games) keep the one its guide
+    // names; if it names none of them, none is certain there
+    const liveOn = new Map();
+    for (const [k, x] of best) if (x.g.when === 'live') { if (!liveOn.has(x.ch.id)) liveOn.set(x.ch.id, []); liveOn.get(x.ch.id).push(k); }
+    for (const keys of liveOn.values()) {
+      if (keys.length < 2) continue;
+      const named = keys.filter((k) => best.get(k).rank >= 10);
+      for (const k of keys) if (!(named.length === 1 && named[0] === k)) best.delete(k);
+    }
+    // Every game shows; one that none of your channels is really showing is just the score (playing it says so)
+    for (const g of sports.allGames()) {
+      if (best.has(g.key) || (g.when === 'tomorrow' && !showTomorrow)) continue;
+      best.set(g.key, { ch: { id: `game:${g.key}`, name: 'Not on your channels', clean: 'Not on your channels', group: '', _none: true }, g, rank: -1 });
     }
     const order = { live: 0, later: 1, final: 2, tomorrow: 3 };
     scoreData = [...best.values()].map(({ ch, g }) => ({
@@ -217,7 +234,7 @@ function initTV() {
       ch: Object.create(ch, { _game: { value: g }, _real: { value: ch }, _gkey: { value: `${ch.id}|${g.key}` }, _sect: { value: '', writable: true } }),
     }));
     // A section per league (NFL, College Football, NBA, Men's College Basketball…), grouped by sport
-    scoreData.sort((a, b) => a.g.sport.localeCompare(b.g.sport) || a.g.leagueRank - b.g.leagueRank || order[a.g.when] - order[b.g.when] || (a.g.when === 'final' ? b.g.start - a.g.start : a.g.start - b.g.start));
+    scoreData.sort((a, b) => a.g.sport.localeCompare(b.g.sport) || a.g.leagueRank - b.g.leagueRank || order[a.g.when] - order[b.g.when] || (!!a.ch._none - !!b.ch._none) || (a.g.when === 'final' ? b.g.start - a.g.start : a.g.start - b.g.start));
     scoreData.forEach((x, k) => { x.ch._sect = k === 0 || scoreData[k - 1].g.league !== x.g.league ? x.g.league : ''; });
   }
   let scoreData = [], scoreSig = '', showTomorrow = false;
@@ -331,6 +348,7 @@ function initTV() {
   }
   // A channel picked from Home: to the TV with the guide left open while casting, else Home closes onto the picture.
   function playFromHome(ch) {
+    if (ch?._none) { T().toast('None of your channels is showing this game'); return; }
     if (WEB && casting()) { T().play(ch._real || ch); markRowsPlaying(); return; }
     closeHome();
     T().play(ch._real || ch);
@@ -2498,7 +2516,7 @@ function initTV() {
 
   function toggleFavRow(row) {
     const ch = listCache[+row.dataset.i];
-    if (!ch || ch._day) return;
+    if (!ch || ch._day || ch._none) return;
     T().toggleFav(ch._real || ch);
     row.querySelector('.star').style.visibility = T().isFav(ch.id) ? 'visible' : 'hidden';
     T().toast(T().isFav(ch.id) ? 'Added to favorites' : 'Removed from favorites');

@@ -292,6 +292,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // Every game (live, later today, finished), each with its confirmed channel from scoreboard() or none
+    func scoreLines() -> [ScoreLine] {
+        let on = Dictionary(scoreboard().map { ($0.game.key, $0.channel) }, uniquingKeysWith: { a, _ in a })
+        return sports.allGames().map { ScoreLine(game: $0, channel: on[$0.key]) }.sorted { a, b in
+            if a.game.sport != b.game.sport { return a.game.sport < b.game.sport }
+            if a.game.leagueRank != b.game.leagueRank { return a.game.leagueRank < b.game.leagueRank }
+            if a.game.when != b.game.when { return a.game.when.rawValue < b.game.when.rawValue }
+            if (a.channel == nil) != (b.channel == nil) { return a.channel != nil } // watchable first
+            return a.game.when == .final ? a.game.start > b.game.start : a.game.start < b.game.start
+        }
+    }
+
     func channels(inGroup g: String) -> [Channel] { channels.filter { $0.group == g } }
     var favoriteChannels: [Channel] { channels.filter { favorites.contains($0.id) } }
     func isFavorite(_ ch: Channel) -> Bool { favorites.contains(ch.id) }
@@ -309,6 +321,13 @@ final class AppModel: ObservableObject {
         guard let p = progress[item.progressKey] ?? progress[item.id], p.t > 30, p.d <= 0 || p.t < p.d - 60 else { return nil }
         return p.t
     }
+}
+
+// The full scoreboard: every game today, with the channel of yours that's really showing it, if any
+struct ScoreLine: Identifiable {
+    let game: Game
+    let channel: Channel?
+    var id: String { game.key }
 }
 
 struct ScoreRow: Identifiable {

@@ -200,6 +200,12 @@ final class Sports: ObservableObject {
         return idx
     }
 
+    // Every game on today's boards, once each
+    func allGames() -> [Game] {
+        var seen = Set<String>()
+        return games().values.flatMap { $0 }.filter { seen.insert($0.key).inserted }
+    }
+
     func games(for ch: Channel) -> [Game] { games()[Self.key(of: ch)] ?? [] }
 
     // How many of the game's teams the programme names ("Notre Dame at Vanderbilt" → 2)

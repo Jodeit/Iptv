@@ -188,7 +188,7 @@ struct LiveView: View {
     static let scores = "__scores", favs = "__favs"
 
     var body: some View {
-        let board = app.scoreboard()
+        let board = app.scoreLines() // every game; the ones on your channels play
         let counts = app.genreCounts()
         var chips: [(String, String)] = []
         if !board.isEmpty { chips.append((Self.scores, "🏟 Scoreboard \(board.count)")) }
@@ -202,7 +202,7 @@ struct LiveView: View {
             }
             Group {
                 if genre == Self.scores {
-                    ScoreGrid(board: board) { ch in play(ch, in: board.map { $0.channel }) }
+                    ScoreGrid(board: board) { ch in play(ch, in: board.compactMap(\.channel)) }
                 } else if genre == Self.favs {
                     ChannelList(channels: app.favoriteChannels) { ch, list in play(ch, in: list) }
                 } else {
@@ -280,7 +280,7 @@ struct NowCard: View {
 // The scoreboard, a section per sport, with a rail of sport icons down the left: landing on an icon scrolls to that
 // sport, so a long night of games is a few presses from end to end.
 struct ScoreGrid: View {
-    let board: [ScoreRow]
+    let board: [ScoreLine]
     let play: (Channel) -> Void
     @FocusState private var rail: String?
     @FocusState private var tile: String?
@@ -346,7 +346,7 @@ struct ScoreGrid: View {
                             .font(.title3).bold().id(sport)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 30)], spacing: 40) {
                                 ForEach(board.filter { $0.game.league == sport }) { row in
-                                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel).modifier(ReportsFocus()) }
+                                    Button { if let ch = row.channel { play(ch) } } label: { GameTile(game: row.game, channel: row.channel).modifier(ReportsFocus()) }
                                         .buttonStyle(.card)
                                         .focused($tile, equals: row.id)
                                 }
@@ -375,7 +375,7 @@ struct ScoreGrid: View {
 
 struct GameTile: View {
     let game: Game
-    let channel: Channel
+    let channel: Channel? // nil: none of your channels is showing it, so the tile is just the score
     var compact = false
 
     var body: some View {
@@ -392,8 +392,12 @@ struct GameTile: View {
             HStack(spacing: 12) {
                 Text(game.period).font(.caption).bold().foregroundStyle(game.when == .live ? .red : .secondary)
                 Spacer()
-                Logo(url: channel.logo).frame(width: 60, height: 34)
-                Text(channel.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                if let channel {
+                    Logo(url: channel.logo).frame(width: 60, height: 34)
+                    Text(channel.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text("Not on your channels").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                }
             }
         }
         .padding(20)

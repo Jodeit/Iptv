@@ -28,8 +28,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jodeit.tuner.tv
-        MARKETING_VERSION: "0.2.8"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "0.2.9"
+        CURRENT_PROJECT_VERSION: "11"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "${TEAM_ID}"
