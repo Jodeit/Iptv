@@ -246,7 +246,8 @@ final class XtreamClient {
                 let u = "\(streamBase)/series/\(auth)/\(id).\(ext)"
                 let ei = e["info"] as? [String: Any] ?? [:]
                 let n = jsonInt(e["episode_num"]) ?? 0, season = Int(key) ?? jsonInt(e["season"]) ?? 0
-                out.append(VodItem(id: u, kind: .episode, name: (e["title"] as? String) ?? "Episode \(n)",
+                out.append(VodItem(id: u, kind: .episode, name: Titles.episode((e["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (ei["name"] as? String) ?? "",
+                                                      show: show.name, number: n),
                                    poster: imageURL(ei["movie_image"]) ?? show.poster, plot: (ei["plot"] as? String) ?? "",
                                    seriesID: show.seriesID, url: URL(string: u), seriesName: show.name, season: season, episode: n,
                                    runtime: runtime(ei["duration"]) ?? runtime(ei["duration_secs"]) ?? ""))

@@ -188,6 +188,23 @@ enum Genre {
 
 // "EN - The Matrix (1999) [Multi]" → ("The Matrix", 1999), as js/ratings.js parseTitle
 enum Titles {
+    // An episode's own title, as the web app's epTitle: "EN - Stick - S02E03 - Chip Off the Old Butch" →
+    // "Chip Off the Old Butch" (the show and the number are already on the page)
+    static func episode(_ raw: String, show: String, number: Int) -> String {
+        func stripLang(_ x: String) -> String {
+            x.replacingOccurrences(of: "^\\s*[A-Za-z]{2,3}\\s*[-:|]\\s+", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        var n = stripLang(raw)
+        n = n.replacingOccurrences(of: "^(?:.*?[-–:|]\\s*)?[Ss]\\d+\\s*[Ee]\\d+\\s*[-–:|]?\\s*", with: "", options: .regularExpression)
+        let s = stripLang(show)
+        if !s.isEmpty, n.lowercased().hasPrefix(s.lowercased()) {
+            n = String(n.dropFirst(s.count)).replacingOccurrences(of: "^[\\s\\-–:|]+", with: "", options: .regularExpression)
+        }
+        n = n.trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? "Episode \(number)" : n
+    }
+
     private static let tags = re("\\[[^\\]]*\\]|\\{[^}]*\\}")
     private static let prefix = re("^\\s*(\\d{1,3}\\s*[-.)]\\s+|\\|?[A-Z]{2,3}\\|\\s*|[A-Z]{2,4}(\\s*\\|\\s*[A-Z0-9]+)?\\s*[-:|]\\s+|4K\\s*[-:|]\\s*)", false)
     private static let yearRe = re("(?:^|[\\s(\\-–])((?:19[2-9]|20[0-4])\\d)(?=$|[\\s)\\-–])")
