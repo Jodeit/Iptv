@@ -366,6 +366,7 @@ function initTV() {
     if (WEB && casting()) { T().play(ch._real || ch); markRowsPlaying(); return; }
     // The three-pane guide: the first press plays the channel in the window, a second press on it goes full screen
     const real = ch._real || ch, cur = O().state.current;
+    rememberLaunch(real);
     const same = !!cur && (cur === real || cur.id === real.id) && html.classList.contains('tv-picture'); // already on screen (a stalled one is tuned again)
     if (guideOn() && kindOf(real) === 'live' && !same) {
       T().play(real);
@@ -468,18 +469,35 @@ function initTV() {
   // the bottom. ▲▼ move (nothing is tuned until OK), OK watches it with the list still open, ▶ opens the full
   // guide, ◀ or Back closes. It closes by itself after a few idle seconds.
   let zapList = [], zapI = 0, zapTimer = 0;
+  // The list a channel was started from on Home (a category, sorted as it was), so ▼ and channel up / down over the
+  // picture go through that same list in the same order rather than the provider's folder
+  let launch = null;
+  function rememberLaunch(real) {
+    if (tab !== 'live' || kindOf(real) !== 'live') return;
+    const seen = new Set(), list = [];
+    for (const c of listCache) { const r = c?._real || c; if (r && kindOf(r) === 'live' && !seen.has(r.id)) { seen.add(r.id); list.push(r); } }
+    if (!list.some((c) => c.id === real.id)) return;
+    const cat = chipsEl.querySelector('.tvh-chip.on:not(.mode) .nm')?.textContent?.trim() || 'All channels';
+    const sortName = liveSort === 'number' ? '' : LIVE_SORTS.find(([k]) => k === liveSort)?.[1];
+    launch = { list, label: sortName ? `${cat} · ${sortName}` : cat };
+  }
   const zapOpen = () => !zap.classList.contains('hidden');
   const zapIdle = () => { clearTimeout(zapTimer); zapTimer = setTimeout(closeZap, 9000); };
   function openZap(step = 0) {
     const cur = O()?.state.current;
     if (!cur || kindOf(cur) !== 'live') return false;
     const all = liveAll();
-    zapList = cur.group ? all.filter((c) => c.group === cur.group) : all;
-    let i = zapList.indexOf(cur);
-    if (i < 0) { zapList = all; i = Math.max(0, all.findIndex((c) => c.id === cur.id)); }
+    let head;
+    let i = launch ? launch.list.findIndex((c) => c === cur || c.id === cur.id) : -1;
+    if (i >= 0) { zapList = launch.list; head = launch.label; } else {
+      zapList = cur.group ? all.filter((c) => c.group === cur.group) : all;
+      head = cur.group ? cleanName(cur.group) : 'All channels';
+      i = zapList.indexOf(cur);
+      if (i < 0) { zapList = all; head = 'All channels'; i = Math.max(0, all.findIndex((c) => c.id === cur.id)); }
+    }
     if (!zapList.length) return false;
     zapI = (i + step + zapList.length) % zapList.length;
-    zap.querySelector('.zap-head').textContent = cur.group ? cleanName(cur.group) : 'All channels';
+    zap.querySelector('.zap-head').textContent = head;
     zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   ▶ guide';
     zap.classList.remove('hidden');
     html.classList.add('zap-open');
@@ -2868,7 +2886,7 @@ function initTV() {
       // scroll); the live channel list stays instant, it pages in rows as you go
       const glide = tab !== 'live';
       best.focus({ preventScroll: glide });
-      best.scrollIntoView({ block: dy ? 'center' : 'nearest', inline: 'nearest', behavior: glide ? 'smooth' : 'auto' });
+      best.scrollIntoView({ block: dy && tab !== 'sports' ? 'center' : 'nearest', inline: 'nearest', behavior: glide ? 'smooth' : 'auto' }); // Sports' short columns: no centring, so tops aren't cut
       if (best.classList.contains('tvh-row') && !best.nextElementSibling && shown < listCache.length) addRows();
       else if (best.classList.contains('tvh-row') && shown < listCache.length && !best.nextElementSibling?.nextElementSibling) addRows();
     }

@@ -1922,3 +1922,23 @@ html.tv:not(.tv-web) .tvh-tab .ti svg { width: 21px; height: 21px; }
 html.tv:not(.tv-web) .tvh-tab .tl { display: none; }
 html.tv:not(.tv-web) .tvh-tab.on .tl, html.tv:not(.tv-web) .tvh-tab:focus .tl { display: inline; }
 html.tv:not(.tv-web) .tvh-version { margin: 0 6px 0 10px; font-size: 13px; }
+
+/* TV polish (0.38.1) */
+/* The version only shows in the menu when an update is waiting */
+html.tv:not(.tv-web) .tvh-version:not(.new):not(:focus) { display: none; }
+/* Lists that run past the bottom fade out instead of cutting a row in half */
+html.tv:not(.tv-web) .tvh-body:not(.sports):not(.dash), html.tv:not(.tv-web) .sp-rail, html.tv:not(.tv-web) .sp-games, html.tv:not(.tv-web) .sp-detail {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+html.tv:not(.tv-web) .tvh-body:not(.sports):not(.dash) { padding-bottom: 28px; }
+html.tv:not(.tv-web) .sp-rail, html.tv:not(.tv-web) .sp-games { padding-bottom: 24px; }
+html.tv:not(.tv-web) .sp-detail { padding-bottom: 26px; }
+/* The folded filters: a slim strip with the icon near the top, not a tall empty panel */
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips { width: 40px; background: transparent; box-shadow: none; border-color: transparent; }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::before { inset: 0 0 auto 0; height: 40px; border-radius: 50%; }
+html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::after { top: 20px; width: 19px; height: 19px; margin: -9.5px 0 0 -9.5px; }
+/* Sports at TV size: roomier game tiles, and top performers as name on one line with the numbers under it */
+@media (max-height: 600px) { .sp-games { gap: 12px; } .sp-card { padding: 11px 14px; gap: 6px; } }
+.sp-leaders span { display: grid; grid-template-columns: 42px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: baseline; }
+.sp-leaders b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-leaders small { grid-column: 2; margin-left: 0; font-size: 12.5px; }
+.sp-leaders { gap: 8px; }
