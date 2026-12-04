@@ -176,6 +176,9 @@ final class TunerUITests: XCTestCase {
         press(.down, "into-board", wait: 2)
         press(.right, "tile", wait: 2)
         press(.select, "select-tile", wait: 4)       // expect: still on the board, nothing playing
+        press(.left, "back-to-rail", wait: 2)        // the league rail, its top (NBA…) in view
+        for i in 1...6 { press(.down, "rail-down-\(i)", wait: 2) }
+        for i in 1...6 { press(.up, "rail-up-\(i)", wait: 2) }
     }
 
     // Reads every Scoreboard tile's label (game and channel) by walking the league rail

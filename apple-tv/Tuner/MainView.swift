@@ -313,11 +313,14 @@ struct ScoreGrid: View {
         return ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 0) {
                 if sports.count > 1 {
+                    // Its own reader and ids: sharing the sections' ids, scrolling to a league could scroll the rail
+                    // instead, pushing the leagues above it (NBA…) out of sight
+                    ScrollViewReader { railProxy in
                     ScrollView {
                         VStack(spacing: 18) {
                             ForEach(sports, id: \.self) { sport in
                                 let n = board.filter { $0.game.league == sport }.count
-                                Button { showing = sport; withAnimation { proxy.scrollTo(sport, anchor: .top) } } label: {
+                                Button { showing = sport; withAnimation { proxy.scrollTo("section-" + sport, anchor: .top) } } label: {
                                     VStack(spacing: 6) {
                                         Image(systemName: Self.icon(sportOf[sport] ?? "")).font(.system(size: 40))
                                         Text("\(Self.short(sport)) \(n)").font(.caption2).lineLimit(1).fixedSize()
@@ -328,9 +331,15 @@ struct ScoreGrid: View {
                                 .buttonStyle(.card)
                                 .opacity(showing == sport || rail == sport ? 1 : 0.6)
                                 .focused($rail, equals: sport)
+                                .id("rail-" + sport)
                             }
                         }
                         .padding(.vertical, 30).padding(.leading, 60).padding(.trailing, 20)
+                    }
+                    // Keeps the league you're on in view, the rail starting at the top
+                    .onChange(of: showing) { _, sport in
+                        withAnimation { railProxy.scrollTo("rail-" + sport, anchor: .center) }
+                    }
                     }
                     .frame(width: 240)
                     .focusSection()
@@ -343,7 +352,7 @@ struct ScoreGrid: View {
                                 Image(systemName: Self.icon(sportOf[sport] ?? ""))
                                 Text(sport)
                             }
-                            .font(.title3).bold().id(sport)
+                            .font(.title3).bold().id("section-" + sport)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 30)], spacing: 40) {
                                 ForEach(board.filter { $0.game.league == sport }) { row in
                                     Button { if let ch = row.channel { play(ch) } } label: { GameTile(game: row.game, channel: row.channel).modifier(ReportsFocus()) }
@@ -367,7 +376,7 @@ struct ScoreGrid: View {
             .onChange(of: rail) { _, sport in
                 guard let sport else { return }
                 showing = sport
-                withAnimation { proxy.scrollTo(sport, anchor: .top) }
+                withAnimation { proxy.scrollTo("section-" + sport, anchor: .top) }
             }
         }
     }
