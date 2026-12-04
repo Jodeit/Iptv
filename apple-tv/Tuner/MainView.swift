@@ -88,6 +88,7 @@ struct ChipRow: View {
     var jump = 0            // bump it to bring focus back to the selected chip (Back from the grid below)
     @FocusState private var focused: String?
     @State private var settle: Task<Void, Never>?
+    @Environment(\.liveFocus) private var liveFocus
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -109,6 +110,7 @@ struct ChipRow: View {
         // Like a cable guide: resting on a chip switches the row below, no click needed. Passing over chips on the way
         // to another one doesn't, so moving along the row stays quick.
         .onChange(of: focused) { old, key in
+            if (old == nil) != (key == nil) { liveFocus?.focus(key != nil) }
             settle?.cancel()
             // .defaultFocus only covers the first focus; moving up into the row lands on whichever chip is above the
             // card, so entering from outside (old == nil) is sent on to the selected chip
@@ -123,6 +125,42 @@ struct ChipRow: View {
             }
         }
         .onChange(of: jump) { _, _ in focused = selected }
+    }
+}
+
+// The tab bar hands focus straight to the cards, skipping the chip row (.defaultFocus and prefersDefaultFocus don't
+// change that), so the Live screen watches where focus is: a card taking focus while nothing on the screen had it
+// (coming down from the tab bar) sends it on to the selected chip. Moving between cards, down from the chips, and
+// coming back from the player (which returns to the card you played) are left alone.
+@MainActor final class LiveFocus {
+    var inside = 0 // the chip row and cards that have focus right now (one, except mid-move)
+    var left = Date.distantPast  // when one last lost focus: a move inside the screen gains the next one at once
+    var quiet = Date.distantPast // no redirect until then (the player closing)
+    var toChips: () -> Void = {}
+
+    func focus(_ on: Bool) {
+        let now = Date()
+        if on {
+            if inside == 0, now.timeIntervalSince(left) > 0.3, now > quiet { toChips() }
+            inside += 1
+        } else {
+            inside = max(0, inside - 1)
+            left = now
+        }
+    }
+}
+
+private struct LiveFocusKey: EnvironmentKey { static let defaultValue: LiveFocus? = nil }
+extension EnvironmentValues {
+    var liveFocus: LiveFocus? { get { self[LiveFocusKey.self] } set { self[LiveFocusKey.self] = newValue } }
+}
+
+// On a card's label: tells the Live screen when the card takes or loses focus
+struct ReportsFocus: ViewModifier {
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.liveFocus) private var liveFocus
+    func body(content: Content) -> some View {
+        content.onChange(of: isFocused) { _, f in liveFocus?.focus(f) }
     }
 }
 
@@ -145,6 +183,7 @@ struct LiveView: View {
     @State private var genre = ""
     @State private var chose = false
     @State private var toChips = 0
+    @State private var focusWatch = LiveFocus()
 
     static let scores = "__scores", favs = "__favs"
 
@@ -173,7 +212,13 @@ struct LiveView: View {
             // Back from anywhere in the grid jumps up to the categories (Scoreboard, On now, Sports…) in one press
             .onExitCommand { toChips += 1 }
         }
-        .onAppear { if !chose && !board.isEmpty { genre = Self.scores }; chose = true }
+        .environment(\.liveFocus, focusWatch)
+        .onChange(of: genre) { _, _ in focusWatch.inside = 1 } // the old cards go without saying; the chip has focus
+        .onChange(of: playback.item == nil) { _, _ in focusWatch.quiet = Date().addingTimeInterval(2) }
+        .onAppear {
+            if !chose && !board.isEmpty { genre = Self.scores }; chose = true
+            focusWatch.toChips = { toChips += 1 }
+        }
     }
 
     private func play(_ ch: Channel, in list: [Channel]) {
@@ -195,7 +240,7 @@ struct NowList: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 30)], spacing: 30) {
                     ForEach(items) { it in
-                        Button { play(it.channel, items.map(\.channel)) } label: { NowCard(item: it) }
+                        Button { play(it.channel, items.map(\.channel)) } label: { NowCard(item: it).modifier(ReportsFocus()) }
                             .buttonStyle(.card)
                     }
                 }
@@ -278,6 +323,7 @@ struct ScoreGrid: View {
                                         Text("\(Self.short(sport)) \(n)").font(.caption2).lineLimit(1).fixedSize()
                                     }
                                     .frame(width: 150, height: 110)
+                                    .modifier(ReportsFocus())
                                 }
                                 .buttonStyle(.card)
                                 .opacity(showing == sport || rail == sport ? 1 : 0.6)
@@ -300,7 +346,7 @@ struct ScoreGrid: View {
                             .font(.title3).bold().id(sport)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 30)], spacing: 40) {
                                 ForEach(board.filter { $0.game.league == sport }) { row in
-                                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel) }
+                                    Button { play(row.channel) } label: { GameTile(game: row.game, channel: row.channel).modifier(ReportsFocus()) }
                                         .buttonStyle(.card)
                                         .focused($tile, equals: row.id)
                                 }

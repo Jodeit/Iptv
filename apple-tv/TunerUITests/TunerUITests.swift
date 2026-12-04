@@ -133,6 +133,30 @@ final class TunerUITests: XCTestCase {
         press(.menu, "back-to-chips", wait: 2)
     }
 
+    // Getting to the categories (Scoreboard, On now, Sports…): from the tab bar, and back up from the cards
+    func testReachChips() {
+        if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
+        for _ in 0..<5 { remote.press(.left) }
+        remote.press(.right); sleep(2)               // Live tab, in the tab bar
+        note("tab-live")
+        press(.down, "tab-down-1", wait: 2)          // expect: the selected chip
+        press(.down, "tab-down-2", wait: 2)          // expect: top row of cards
+        press(.up, "card-up-1", wait: 2)             // expect: the selected chip
+        press(.up, "card-up-2", wait: 2)             // expect: the selected chip
+        press(.up, "chip-up", wait: 2)               // expect: tab bar
+        press(.down, "tab-down-again", wait: 2)      // expect: the selected chip
+        press(.right, "chip-right", wait: 2)
+        press(.down, "into-cards", wait: 2)
+        for i in 1...3 { press(.down, "deep-\(i)", wait: 1) }
+        press(.menu, "back", wait: 2)                // expect: the selected chip, cards scrolled to the top
+        press(.menu, "back-again", wait: 2)          // expect: tab bar
+        press(.down, "tab-down-3", wait: 2)          // expect: the selected chip
+        press(.down, "card", wait: 1)
+        press(.select, "play", wait: 5)
+        press(.menu, "back-from-player", wait: 3)    // expect: the card that was playing
+        press(.right, "next-card", wait: 1)          // expect: the card beside it
+    }
+
     // Reads every Scoreboard tile's label (game and channel) by walking the league rail
     func testScoreboardTiles() {
         if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
