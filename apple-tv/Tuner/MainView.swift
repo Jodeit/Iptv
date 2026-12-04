@@ -16,18 +16,20 @@ final class Playback: ObservableObject {
     @Published var item: PlayItem?
 }
 
-// Tabs along the top, like the Apple TV's own apps: Live, Movies, Shows, Channels, Settings
+// Tabs along the top, like the Apple TV's own apps: Search, Live, Movies, Shows, Channels, Settings
 struct MainView: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var playback = Playback()
+    @State private var tab = 1 // opens on Live
 
     var body: some View {
-        TabView {
-            LiveView().tabItem { Text("Live") }
-            VodView(kind: .movie).tabItem { Text("Movies") }
-            VodView(kind: .series).tabItem { Text("Shows") }
-            GuideView().tabItem { Text("Channels") }
-            SettingsView().tabItem { Text("Settings") }
+        TabView(selection: $tab) {
+            SearchView().tabItem { Image(systemName: "magnifyingglass") }.tag(0)
+            LiveView().tabItem { Text("Live") }.tag(1)
+            VodView(kind: .movie).tabItem { Text("Movies") }.tag(2)
+            VodView(kind: .series).tabItem { Text("Shows") }.tag(3)
+            GuideView().tabItem { Text("Channels") }.tag(4)
+            SettingsView().tabItem { Text("Settings") }.tag(5)
         }
         .environmentObject(playback)
         .fullScreenCover(item: $playback.item) { item in
