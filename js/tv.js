@@ -618,7 +618,9 @@ function initTV() {
     if (T().hasKind('movie')) defs.push(['movie', 'Movies']);
     if (T().hasKind('series')) defs.push(['series', 'Shows']);
     defs.push(['phone', 'Settings']);
+    if (liveAll().length || T().hasKind('movie') || T().hasKind('series')) defs.unshift(['dash', 'Home']);
     if (tab === 'live' && !defs.some(([k]) => k === 'live')) tab = 'phone';
+    if (tab === 'dash' && !defs.some(([k]) => k === 'dash')) tab = 'phone';
     const ver = el('button', 'tvh-version', '');
     ver.onclick = () => location.reload();
     verEl = ver;
@@ -715,7 +717,7 @@ function initTV() {
   const markTabs = () => {
     for (const b of tabsEl.querySelectorAll('.tvh-tab')) {
       const k = b.dataset.tab;
-      b.classList.toggle('on', k === 'movie' || k === 'series' ? tab === 'vod' && vodKind === k : k === 'phone' ? tab === 'phone' : k === 'live' ? tab === 'live' : false);
+      b.classList.toggle('on', k === 'movie' || k === 'series' ? tab === 'vod' && vodKind === k : k === 'phone' ? tab === 'phone' : k === 'live' ? tab === 'live' : k === 'dash' ? tab === 'dash' : false);
       if (k === 'search') b.classList.toggle('on', tab === 'search');
     }
   };
@@ -727,10 +729,10 @@ function initTV() {
   }
   // The selected Live tab toggles between the channel list and On Now when activated again.
   function goTab(k, toggleLive = false) {
-    if (k === 'live' || k === 'movie' || k === 'series' || k === 'search') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
-    if (k === 'search') {
-      if (tab === 'search') { markTabs(); return; }
-      tab = 'search';
+    if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
+    if (k === 'search' || k === 'dash') {
+      if (tab === k) { markTabs(); return; }
+      tab = k;
       markTabs();
       renderBody();
       syncGuideMode();
@@ -767,6 +769,7 @@ function initTV() {
   }
   function focusFirstInBody() {
     if (tab === 'search') { bodyEl.querySelector('.tvh-search-input')?.focus(); return; }
+    if (tab === 'dash') { bodyEl.querySelector('.dash-tile')?.focus(); return; }
     if (tab === 'vod') { chipsEl.querySelector('.tvh-chip')?.focus(); return; }
     if (tab === 'phone') { [...bodyEl.querySelectorAll(FOCUSABLE)].find(visible)?.focus(); return; }
     (bodyEl.querySelector('.tvh-row.playing') || bodyEl.querySelector('button'))?.focus();
@@ -1062,6 +1065,100 @@ function initTV() {
     drawSearchResults();
   }
 
+  // ---------- Home: one screen of tiles ----------
+  // Live TV (with a wall of your channels' logos), Movies, Shows, what's on your favourites, a live score, Favorites,
+  // Continue watching, Search, Playlists and Settings. Each tile opens its place; the clock and date sit by the logo.
+  const ICONS = {
+    live: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M8 3l4 3 4-3"/></svg>',
+    movie: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+    series: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="12" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>',
+    guide: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2.5"/><path d="M3 9h18M8 2v4M16 2v4M7 13h4M7 17h7"/></svg>',
+    star: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/></svg>',
+    resume: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5z" fill="currentColor"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>',
+    list: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+    sports: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7l4 3-1.5 4.5h-5L8 10zM12 3v4M21 10l-5 0M3 10h5M7 20l2.5-5.5M17 20l-2.5-5.5"/></svg>',
+  };
+  const dashLogo = (ch) => ch.logo ? `<img alt="" src="${esc(ch.logo)}" referrerpolicy="no-referrer">` : `<i>${esc(monogram(ch.clean || cleanName(ch.name)))}</i>`;
+  function liveGameForDash() {
+    computeNow();
+    const live = scoreData.filter((x) => x.g.when === 'live' && !x.g.leaderboard);
+    const fav = live.find((x) => T().isFav(x.ch._real?.id));
+    return (fav || live.find((x) => !x.ch._none) || live[0] || scoreData.find((x) => x.g.when === 'later' && !x.g.leaderboard))?.g || null;
+  }
+  function renderDash() {
+    sports.wantAll();
+    const all = liveAll(), favs = all.filter((c) => T().isFav(c.id));
+    const now = new Date();
+    const tiles = [];
+    const tile = (k, cls, inner) => tiles.push(`<button class="dash-tile ${cls}" data-go="${k}">${inner}</button>`);
+    if (all.length) {
+      const wall = [...favs, ...all.filter((c) => !T().isFav(c.id))].sort((a, b) => !!b.logo - !!a.logo).slice(0, 12);
+      const cur = O().state.current, playingLive = cur && kindOf(cur) === 'live';
+      tile('live', 'big live', `<span class="dt-text"><span class="dt-pill"><i></i>LIVE</span><b class="dt-title">Live TV</b><small>${all.length.toLocaleString()} channels · ${groups().length.toLocaleString()} categories</small>
+        <span class="dt-cta">${playingLive ? `▶ Back to ${esc(cur.clean || cleanName(cur.name))}` : '▶ Watch now'}</span></span><span class="dt-wall">${wall.map((c) => `<span>${dashLogo(c)}</span>`).join('')}</span>`);
+    }
+    for (const kind of ['movie', 'series']) {
+      if (!T().hasKind(kind)) continue;
+      const cont = (T().vod.continueList(kind) || []).filter((x) => x.logo).slice(0, 3);
+      tile(kind, `vodt ${kind}`, `<span class="dt-head">${ICONS[kind]}<b>${kind === 'movie' ? 'Movies' : 'Shows'}</b></span>
+        <span class="dt-posters">${cont.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
+        <small>${cont.length ? 'Pick up where you left off' : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
+    }
+    if (all.length) {
+      const g = T().guide;
+      const on = favs.map((c) => ({ c, p: g.peek(c)?.now })).filter((x) => x.p).slice(0, 3);
+      tile('guide', 'wide guide', `<span class="dt-head">${ICONS.guide}<b>TV Guide</b></span>${on.length
+        ? `<span class="dt-on">${on.map((x) => `<span>${dashLogo(x.c)}<span><b>${esc(x.p.title)}</b><small>${esc(x.c.clean || cleanName(x.c.name))} · ${esc(leftText(x.p))}</small></span></span>`).join('')}</span>`
+        : `<small>${favs.length ? 'Your favorites have no guide right now' : `Favorite a channel (${WEB ? 'tap its ☆' : 'hold OK on it'}) to see what’s on it here`}</small>`}`);
+      const gm = liveGameForDash();
+      if (gm) {
+        const side = (t) => `<span class="dt-team">${t.logo ? `<img alt="" src="${esc(t.logo)}" referrerpolicy="no-referrer">` : '<i></i>'}<b>${esc(t.abbr || t.name)}</b><strong>${esc(String(t.score ?? ''))}</strong></span>`;
+        tile('scores', 'game', `${side(gm.away)}${side(gm.home)}<small class="${gm.live ? 'live' : ''}">${esc(gm.period || '')}</small>`);
+      } else tile('scores', 'small', `<span class="dt-head">${ICONS.sports}<b>Scores</b></span><small>No games right now</small>`);
+      tile('favs', 'small', `<span class="dt-head">${ICONS.star}<b>Favorites</b></span><small>${favs.length ? `${favs.length} channel${favs.length === 1 ? '' : 's'}` : 'No favorites yet'}</small>`);
+    }
+    const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : []; // films resume in place; shows open their page from Shows
+    const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+    if (last) {
+      const { title } = T().vod.title(last.it);
+      tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
+    }
+    tile('search', 'row', `${ICONS.search}<span><b>Search</b><small>Channels, movies and shows</small></span>`);
+    const src = T().source();
+    tile('playlists', 'row', `${ICONS.list}<span><b>Playlists</b><small>${esc(src?.name || 'Add a playlist')}</small></span>`);
+    tile('settings', 'row', `${ICONS.gear}<span><b>Settings</b><small>Playback, look, profiles</small></span>`);
+    bodyEl.className = 'tvh-body dash';
+    bodyEl.innerHTML = `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div><div class="dash-grid">${tiles.join('')}</div>`;
+    for (const img of bodyEl.querySelectorAll('.dash-grid img')) img.onerror = () => img.remove();
+  }
+  function dashGo(k) {
+    const cur = O().state.current;
+    if (k === 'live') {
+      if (cur && kindOf(cur) === 'live' && html.classList.contains('tv-picture')) { closeHome(); return; }
+      goTab('live'); commitView(); focusFirstInBody(); return;
+    }
+    if (k === 'movie' || k === 'series' || k === 'search') { goTab(k); commitView(); focusFirstInBody(); tabsEl.querySelector(`.tvh-tab[data-tab="${k}"]`) && markTabs(); return; }
+    if (k === 'guide' || k === 'favs') { tab = 'live'; view = 'channels'; genre = ''; group = T().isFav && liveAll().some((c) => T().isFav(c.id)) ? FAV : ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
+    if (k === 'scores') { tab = 'live'; view = 'now'; ensureGuide(); computeNow(true); genre = scoreData.length ? SCORES : 'Sports'; group = ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
+    if (k === 'resume') {
+      const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : [];
+      const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+      if (last) { closeHome(); T().vod.play(last.it, last.p.t); }
+      return;
+    }
+    if (k === 'playlists') { openSettingsSection('playlists'); return; }
+    if (k === 'settings') { openSettingsSection('playback'); return; }
+  }
+  bodyEl.addEventListener('click', (e) => { const t = e.target.closest?.('.dash-tile'); if (t && tab === 'dash') dashGo(t.dataset.go); });
+  setInterval(() => { // the clock, and what's on, while Home sits open
+    if (!isOpen.home() || tab !== 'dash') return;
+    const a = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+    renderDash();
+    if (a) bodyEl.querySelector(`.dash-tile[data-go="${a}"]`)?.focus({ preventScroll: true });
+  }, 30000);
+
   function renderBody(withChips = true) {
     clearTimeout(searchInputTimer);
     if (withChips) renderChips();
@@ -1072,6 +1169,7 @@ function initTV() {
     infoEl.classList.add('hidden');
     if (tab === 'phone') return renderSettings();
     if (tab === 'search') return renderSearch();
+    if (tab === 'dash') return renderDash();
     if (tab === 'vod') return renderVod();
     listCache = visibleList();
     shown = 0;
@@ -2478,7 +2576,7 @@ function initTV() {
     }
     // Back on the tab you were using (Movies, Shows, Search), unless Settings says open on the guide
     let last = null;
-    try { last = localStorage.getItem('tuner.resumeLast') !== '0' ? localStorage.getItem('tuner.lastTab') : null; } catch { /* fine */ }
+    try { last = localStorage.getItem('tuner.resumeLast') !== '0' ? (localStorage.getItem('tuner.lastTab') || 'dash') : null; } catch { /* fine */ }
     if (screen() === 'home' && tab === 'live' && last && last !== 'live' && tabsEl.querySelector(`.tvh-tab[data-tab="${last}"]`)) {
       goTab(last);
       tabsEl.querySelector(`.tvh-tab[data-tab="${last}"]`)?.focus();
@@ -2601,6 +2699,12 @@ function initTV() {
         return true;
       }
       return false;
+    }
+    // Home's tiles: arrows move between them; above the top row is the tab bar, past the right edge the mini player
+    if (tab === 'dash' && bodyEl.contains(t)) {
+      const [dx, dy] = DIR[key];
+      if (!move(bodyEl, dx, dy)) { if (key === 'ArrowUp') toTabs(); else if (key === 'ArrowRight') toMini(); }
+      return true;
     }
     // Settings: arrows move between the section's controls; past its left edge is the section list, past its top the tabs.
     if (tab === 'phone' && bodyEl.contains(t)) {

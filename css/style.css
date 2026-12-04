@@ -1589,3 +1589,101 @@ html.zap-open .tv-osd { left: calc(min(30vw, 420px) + 40px); }
 }
 html.zap-open .tv-osd .osd-next { width: 40%; }
 html.zap-open .tv-osd .osd-desc { -webkit-line-clamp: 1; }
+
+/* ---------- Home: one screen of tiles (v0.33) ---------- */
+.tvh-body.dash { padding: 18px 20px 24px; }
+.dash-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 4px 16px; }
+.dash-mark { height: 30px; width: auto; }
+.dash-clock { font-size: 15px; color: var(--ink-3); text-align: right; display: grid; }
+.dash-clock b { font-size: 22px; color: var(--ink); font-weight: 700; }
+.dash-grid { display: grid; grid-auto-flow: row dense; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(118px, auto); gap: 14px; }
+.dash-tile { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; min-width: 0; padding: 16px 18px; border-radius: 20px; text-align: left; cursor: pointer;
+  color: var(--ink); background: rgba(255,255,255,.4); border: 2px solid transparent; box-shadow: 0 8px 22px -10px rgba(60,44,18,.4); overflow: hidden; transition: transform .12s ease; }
+.dash-tile:focus, .dash-tile:hover { border-color: var(--blue); transform: scale(1.015); outline: none; }
+.dash-tile small { font-size: 14px; color: var(--ink-3); line-height: 1.3; }
+.dash-tile .dt-head { display: flex; align-items: center; gap: 10px; }
+.dash-tile .dt-head svg { flex: none; padding: 7px; border-radius: 50%; background: rgba(0,0,0,.06); }
+.dash-tile .dt-head b { font-size: 20px; }
+.dash-tile.big { grid-column: span 3; grid-row: span 2; flex-direction: row; align-items: stretch; }
+.dash-tile.vodt { grid-column: auto / span 1; }
+.dash-tile.wide { grid-column: span 2; }
+.dash-tile.small, .dash-tile.game { grid-column: span 1; }
+.dash-tile.row { grid-column: span 2; flex-direction: row; align-items: center; justify-content: flex-start; gap: 14px; min-height: 0; padding: 12px 16px; }
+.dash-tile.row svg { flex: none; padding: 9px; border-radius: 50%; background: rgba(0,0,0,.06); }
+.dash-tile.row span { display: grid; min-width: 0; }
+.dash-tile.row b { font-size: 18px; }
+.dash-tile.row small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Live TV */
+.dash-tile.live .dt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
+.dt-pill { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 800; letter-spacing: .1em; background: rgba(0,0,0,.06); }
+.dt-pill i { width: 8px; height: 8px; border-radius: 50%; background: #3ccf6e; box-shadow: 0 0 8px #3ccf6e; }
+.dash-tile .dt-title { font-size: 40px; line-height: 1.05; font-weight: 800; letter-spacing: -.01em; }
+.dt-cta { align-self: flex-start; margin-top: 10px; padding: 9px 18px; border-radius: 999px; font-size: 15px; font-weight: 800; background: var(--ink); color: var(--wall, #fff); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-wall { flex: none; width: 46%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; align-content: center; }
+.dt-wall > span { aspect-ratio: 1.3; display: grid; place-items: center; border-radius: 12px; background: rgba(0,0,0,.08); overflow: hidden; }
+.dt-wall img { width: 76%; height: 70%; object-fit: contain; }
+.dt-wall i, .dt-on i { font-style: normal; font-weight: 800; font-size: 15px; color: var(--ink-3); }
+/* Movies and Shows: a fan of posters */
+.dt-posters { flex: 1; min-height: 90px; position: relative; display: flex; justify-content: center; align-items: center; }
+.dt-posters img, .dt-ghost { width: 42%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 10px; box-shadow: 0 10px 22px rgba(0,0,0,.4); margin: 0 -9%; }
+.dt-posters > :nth-child(1) { transform: rotate(-8deg) translateY(6px); }
+.dt-posters > :nth-child(3) { transform: rotate(8deg) translateY(6px); }
+.dt-posters > :nth-child(2) { z-index: 1; }
+.dt-ghost { display: block; background: linear-gradient(160deg, rgba(0,0,0,.12), rgba(0,0,0,.04)); border: 1px solid rgba(0,0,0,.06); }
+/* What's on your favourites */
+.dt-on { display: grid; gap: 8px; }
+.dt-on > span { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dt-on img, .dt-on i { flex: none; width: 44px; height: 32px; object-fit: contain; display: grid; place-items: center; border-radius: 8px; background: rgba(0,0,0,.08); }
+.dt-on > span > span { display: grid; min-width: 0; }
+.dt-on b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-on small { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A live score */
+.dash-tile.game { justify-content: center; gap: 6px; }
+.dt-team { display: flex; align-items: center; gap: 8px; }
+.dt-team img, .dt-team i { width: 28px; height: 28px; object-fit: contain; flex: none; }
+.dt-team b { flex: 1; font-size: 17px; }
+.dt-team strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.dash-tile.game small.live::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #3ccf6e; margin-right: 6px; vertical-align: 1px; }
+/* Continue watching */
+.dt-resume { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.dt-resume img { height: 70px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; flex: none; }
+.dt-resume > span { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.dt-resume b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dt-resume .prog { display: block; height: 4px; border-radius: 2px; background: rgba(0,0,0,.1); }
+.dt-resume .prog u { display: block; height: 100%; border-radius: 2px; background: var(--brass); }
+/* Dark */
+html.theme-dark .dash-tile { background: linear-gradient(165deg, rgba(255,255,255,.075), rgba(255,255,255,.03)); box-shadow: 0 14px 30px -14px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.05); }
+html.theme-dark .dash-tile:focus, html.theme-dark .dash-tile:hover { border-color: #fff; }
+html.theme-dark .dash-tile .dt-head svg, html.theme-dark .dash-tile.row svg, html.theme-dark .dt-pill, html.theme-dark .dt-wall > span, html.theme-dark .dt-on img, html.theme-dark .dt-on i { background: rgba(255,255,255,.08); }
+html.theme-dark .dt-cta { background: #fff; color: #111; }
+html.theme-dark .dt-ghost { background: linear-gradient(160deg, rgba(255,255,255,.1), rgba(255,255,255,.03)); border-color: rgba(255,255,255,.06); }
+html.theme-dark .dt-resume .prog { background: rgba(255,255,255,.14); }
+html.theme-dark .dash-tile.live { background: radial-gradient(120% 140% at 0% 0%, rgba(241,194,107,.16), rgba(255,255,255,.03) 60%); }
+/* Narrower screens */
+@media (max-width: 1100px) { .dash-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } .dash-tile.big { grid-column: span 4; } .dash-tile .dt-title { font-size: 32px; } }
+@media (max-width: 700px) {
+  .dash-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(96px, auto); gap: 10px; }
+  .dash-tile.big, .dash-tile.wide, .dash-tile.row { grid-column: span 2; }
+  .dash-tile.big { grid-row: auto; flex-direction: column; }
+  .dt-wall { width: 100%; grid-template-columns: repeat(6, 1fr); }
+  .dash-tile.vodt { grid-row: auto; }
+}
+.dash-tile .dt-head svg { width: 36px; height: 36px; }
+.dash-tile.row svg { width: 40px; height: 40px; }
+.dash-grid { padding: 6px; margin: -6px; }
+.dt-wall > span { aspect-ratio: auto; height: clamp(38px, 8.5vh, 76px); }
+@media (max-height: 600px) { .dash-top { margin-bottom: 10px; } .dash-mark { height: 24px; } .dash-tile .dt-title { font-size: 28px; } .dash-grid { grid-auto-rows: minmax(96px, auto); gap: 10px; } .tvh-body.dash { padding: 12px 14px 18px; } }
+@media (max-width: 700px) { .dt-wall > span:nth-child(n+7) { display: none; } }
+/* A TV at 960×540 is wide but small: keep Live TV beside the other tiles so the whole Home fits on one screen */
+@media (max-width: 1100px) and (min-width: 701px) and (min-aspect-ratio: 16/10) {
+  .dash-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(84px, auto); }
+  .dash-tile.big { grid-column: span 3; }
+  .dash-tile .dt-title { font-size: 26px; }
+  .dt-wall { grid-template-columns: repeat(2, 1fr); width: 42%; }
+  .dt-wall > span:nth-child(n+7) { display: none; }
+  .dt-wall > span { height: clamp(34px, 7vh, 60px); }
+  .dash-tile { padding: 12px 14px; border-radius: 16px; }
+  .dash-tile .dt-head b { font-size: 17px; }
+  .dash-tile.row { padding: 8px 12px; }
+}
+.dash-tile .dt-head b { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
