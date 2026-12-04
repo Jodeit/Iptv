@@ -589,7 +589,9 @@ function initTV() {
   // paused picture. While watching, a small "Update ready" note is all you get.
   const WATCH = ['index.html', 'css/style.css', 'js/main.js', 'js/tv.js', 'js/profiles.js', 'js/version.js', 'js/filter.js'];
   const TUNE = window.__TV_TEST || {}; // tests shorten these
-  const POLL_MS = TUNE.pollMs || 60 * 1000, IDLE_MS = TUNE.idleMs || 60 * 1000;
+  // Paused or nothing playing, an update installs once the remote has been still for a few seconds (not mid-press):
+  // the page comes back on the same tab with the same channel or film, and a paused film stays paused where it was.
+  const POLL_MS = TUNE.pollMs || 60 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
   let castIcon = null, castHooked = false, airplayIcon = null, airplayHooked = false;
   let verEl = null, latest = null, baseline = null, updateReady = false, lastKey = Date.now();
   const stamp = async (f) => {
@@ -614,8 +616,26 @@ function initTV() {
       if (Date.now() - last < 10 * 60 * 1000) return;
       sessionStorage.setItem('tvReloadAt', String(Date.now()));
     } catch { /* no sessionStorage: reload anyway */ }
+    try { if (O()?.state.current && T()?.video?.paused) sessionStorage.setItem('tvReloadPaused', '1'); } catch { /* fine */ }
     location.reload();
   }
+  // Coming back from an update reload that happened on a paused picture: pause the resumed one as soon as it starts
+  try {
+    if (sessionStorage.getItem('tvReloadPaused')) {
+      sessionStorage.removeItem('tvReloadPaused');
+      // The resume can start more than once (straight away, then again when the playlist is in), so until the
+      // first key press, or for 20 s, any start is paused
+      const until = Date.now() + 20000, t0 = lastKey;
+      const hold = () => {
+        const v = T()?.video;
+        if (!v) return setTimeout(hold, 200);
+        const stop = () => { if (Date.now() < until && lastKey === t0) v.pause(); else v.removeEventListener('playing', stop); };
+        v.addEventListener('playing', stop);
+        if (!v.paused) stop();
+      };
+      hold();
+    }
+  } catch { /* fine */ }
   async function checkUpdate(reason = 'timer') {
     const now = await stamps();
     if (Object.values(now).every((v) => v === null)) return; // offline
@@ -804,7 +824,7 @@ function initTV() {
   function renderChips() {
     chipsEl.innerHTML = '';
     chipsEl.classList.toggle('hidden', tab !== 'live' && tab !== 'vod' && tab !== 'phone');
-    if (tab === 'vod') { renderVodChips(); return; }
+    if (tab === 'vod') { renderVodChips(); settleDrawer(); return; }
     if (tab === 'phone') { renderSettingsChips(); return; }
     if (tab !== 'live') return;
     const add = (k, label, n, current, set) => {
@@ -979,7 +999,15 @@ function initTV() {
   }
   // Moving right into the list tucks the category column away into a thin drawer; moving left reopens it.
   const mainEl = home.querySelector('.tvh-main');
-  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', (tab === 'live' || tab === 'vod') && bodyEl.contains(e.target)); });
+  // Movies and Shows keep it tucked away unless you're in it, so the filters don't fold up in front of you as the page opens
+  const drawerWanted = (t) => (tab === 'live' && bodyEl.contains(t)) || (tab === 'vod' && !chipsEl.contains(t));
+  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', drawerWanted(e.target)); });
+  const settleDrawer = () => { // no sliding when a tab opens straight into it
+    const want = drawerWanted(document.activeElement);
+    if (want === mainEl.classList.contains('drawer')) return;
+    mainEl.classList.add('drawer-still'); mainEl.classList.toggle('drawer', want);
+    requestAnimationFrame(() => requestAnimationFrame(() => mainEl.classList.remove('drawer-still')));
+  };
   bodyEl.addEventListener('focusin', (e) => {
     const row = e.target.closest?.('.tvh-row');
     if (row && tab === 'vod') { vodFocusI = +row.dataset.i; return; }
@@ -1993,7 +2021,8 @@ function initTV() {
     const words = String(name).split(/[\s|:\-–_]+/).filter(Boolean);
     const skip = matched ? matched.split(' ').length : 0;
     const head = words.slice(0, skip).map((w) => w.toUpperCase()).join(' ');
-    const rest = (head === matched ? words.slice(skip) : words).join(' ');
+    // Language tags some providers put on folder names ("[EN]", "(En)", even "[En}") say nothing on a filter chip
+    const rest = (head === matched ? words.slice(skip) : words).join(' ').replace(/[[({]\s*[a-z]{2,3}\s*[\])}]/gi, ' ').replace(/\s+/g, ' ').trim();
     if (!rest && isCollection(name)) return pretty(words.filter((w) => w.toUpperCase() !== 'VOD').join(' ') || String(name)); // "VOD | IMDB TOP 500" → "IMDB Top 500"
     if (/\bclassics?\b/i.test(rest)) return 'Classics'; // "Classic Series", "Classic Movies" → one category
     return pretty(rest || 'General');
@@ -2805,8 +2834,11 @@ function initTV() {
       if (score < bestScore) { bestScore = score; best = e; }
     }
     if (best) {
-      best.focus();
-      best.scrollIntoView({ block: dy ? 'center' : 'nearest', inline: 'nearest' });
+      // Posters, tiles and settings glide to the next row instead of jumping (focus alone would jump, so it doesn't
+      // scroll); the live channel list stays instant, it pages in rows as you go
+      const glide = tab !== 'live';
+      best.focus({ preventScroll: glide });
+      best.scrollIntoView({ block: dy ? 'center' : 'nearest', inline: 'nearest', behavior: glide ? 'smooth' : 'auto' });
       if (best.classList.contains('tvh-row') && !best.nextElementSibling && shown < listCache.length) addRows();
       else if (best.classList.contains('tvh-row') && shown < listCache.length && !best.nextElementSibling?.nextElementSibling) addRows();
     }
@@ -2891,7 +2923,7 @@ function initTV() {
       }
       if (key === 'ArrowUp' && (grid ? first.offsetTop === t.offsetTop : first === t)) {
         const hero = bodyEl.querySelector('.tvh-hero');
-        if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0 }); } else toTabs();
+        if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0, behavior: 'smooth' }); } else toTabs();
         return true;
       }
       if (key === 'ArrowUp' && tab === 'search' && first === t) { bodyEl.querySelector('.tvh-search-input')?.focus(); return true; }
@@ -2909,7 +2941,21 @@ function initTV() {
     }
     // Sports: arrows move between leagues, games and the game page's channels; above the top is the tab bar
     if (tab === 'sports' && bodyEl.contains(t)) {
-      const [dx, dy] = DIR[key];
+      const [dx, dy] = DIR[key], detail = bodyEl.querySelector('.sp-detail');
+      // The game page: ▲ ▼ go through its Watch buttons, then scroll the rest of it (box score, leaders, facts);
+      // ◀ goes back to the game. With nothing to press on it, ▶ from a game lands on the page itself.
+      if (detail && detail.contains(t)) {
+        if (dx < 0) { (bodyEl.querySelector('.sp-card.on') || bodyEl.querySelector('.sp-card'))?.focus(); return true; }
+        if (dx > 0) { toMini(); return true; }
+        const step = Math.max(80, detail.clientHeight * 0.6);
+        const room = dy > 0 ? detail.scrollHeight - detail.clientHeight - detail.scrollTop : detail.scrollTop;
+        if (t !== detail && move(detail, 0, dy)) return true;
+        if (room > 1) { detail.tabIndex = -1; detail.focus({ preventScroll: true }); detail.scrollBy({ top: dy * step, behavior: 'smooth' }); return true; }
+        const watch = [...detail.querySelectorAll('.sp-watch')];
+        if (dy < 0) { if (t === detail && watch.length) watch[watch.length - 1].focus(); else toTabs(); }
+        return true;
+      }
+      if (dx > 0 && t.closest('.sp-card') && detail && !detail.querySelector('.sp-watch')) { detail.tabIndex = -1; detail.focus({ preventScroll: true }); return true; }
       if (!move(bodyEl, dx, dy)) { if (key === 'ArrowUp') toTabs(); else if (key === 'ArrowRight') toMini(); }
       return true;
     }
