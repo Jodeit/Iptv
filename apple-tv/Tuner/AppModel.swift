@@ -264,14 +264,25 @@ final class AppModel: ObservableObject {
         let now = Date()
         for ch in channels {
             for g in sports.games(for: ch) {
-                // What the guide has on this channel at game time; a finished game is checked at its start
-                let at = g.when == .live ? now : g.start.addingTimeInterval(60)
+                // What the guide has on this channel at game time; live and finished games are checked against what's
+                // on now, since that's what playing the tile shows
+                let at = g.when == .live || g.when == .final ? now : g.start.addingTimeInterval(60)
                 let p = programmes(ch).first { $0.start <= at && $0.stop > at }
                 if !sports.confirms(ch, g, programme: p) { continue }
-                let rank = ch.title.hasSuffix(" 1") ? 2 : 1
+                // A guide that names the teams beats one that only says "NHL Hockey"
+                let named = p.map { Sports.mentions(g, $0) > 0 } ?? false
+                let rank = (named ? 10 : 0) + (ch.title.hasSuffix(" 1") ? 2 : 1)
                 if let had = best[g.key], had.2 >= rank { continue }
                 best[g.key] = (g, ch, rank)
             }
+        }
+        // A channel shows one live game: with several (a regional network carrying two NHL games), keep the one its
+        // guide names; if the guide names none of them, none is certain, so none is shown there
+        var liveOn: [String: [String]] = [:]
+        for (key, row) in best where row.0.when == .live { liveOn[row.1.id, default: []].append(key) }
+        for keys in liveOn.values where keys.count > 1 {
+            let named = keys.filter { (best[$0]?.2 ?? 0) >= 10 }
+            for k in keys where !(named.count == 1 && named[0] == k) { best[k] = nil }
         }
         return best.values.map { ScoreRow(game: $0.0, channel: $0.1) }.sorted { a, b in
             if a.game.sport != b.game.sport { return a.game.sport < b.game.sport }
