@@ -1218,6 +1218,11 @@ html.tv-web .toast { font-size: 15px; padding: 10px 16px; width: max-content; ma
 .set-group[hidden] { display: none; }
 .tvh-body.settings > .set-group { display: flex; flex-direction: column; gap: 10px; max-width: 760px; margin-bottom: 8px; }
 .tvh-body.settings > .set-group[hidden] { display: none; }
+.tvh-body.settings > .set-advanced { max-width: 760px; margin: 18px 0 8px; border-top: 1px solid rgba(60,50,30,.16); padding-top: 10px; }
+.tvh-body.settings > .set-advanced > summary { cursor: pointer; font-weight: 600; color: var(--ink-2); padding: 8px 4px; border-radius: 10px; }
+.tvh-body.settings > .set-advanced > summary:focus { outline: 3px solid var(--blue); outline-offset: 2px; }
+.tvh-body.settings > .set-advanced > .set-group { display: flex; flex-direction: column; gap: 10px; }
+.tvh-body.settings > .set-add-title { margin-top: 28px; }
 .tvh-body.settings { font-size: 17px; }
 .tvh-body.settings h3 { margin: 18px 0 2px; }
 .tvh-body.settings > .set-group:first-child > h3:first-child, .tvh-body.settings > h3:first-child,
@@ -1326,5 +1331,5 @@ html.see-through .tv-home, html.see-through .tv-setup, html.see-through .tv-deta
 html.see-through .tv-detail { inset: 24px; border-radius: 28px; background: linear-gradient(180deg, rgba(var(--glass-rgb), .97), rgba(var(--glass-rgb), .93));
   border: 1px solid rgba(255,255,255,.88); box-shadow: 0 18px 40px -12px rgba(0,0,0,.45); }
 html.see-through.tv-booting body::before { background: url("../img/tuna.svg") center / min(34vw, 320px) auto no-repeat; }
-.set-seethrough { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-width: 760px; }
+.set-seethrough, .set-resume { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-width: 760px; }
 .tvh-wall-setting[hidden] { display: none; }

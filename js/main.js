@@ -16,8 +16,6 @@ import { Guide } from './epg.js';
 import { Ratings, parseTitle } from './ratings.js';
 import { GalleryView } from './gallery.js';
 import { Similar, indexCatalog, matchCatalog, combineRecommendations } from './similar.js';
-import { findLatestSources } from './source-finder.js';
-import { TV_WALLS, TV_WALL_DEFAULT } from './tv-wall.js';
 import { installBackToMenu } from './back-nav.js';
 
 const $ = (id) => document.getElementById(id);
@@ -217,7 +215,6 @@ function applyDoc(doc, reason) {
   saveSettings();
   syncFilterForm();
   renderSaved();
-  renderTvWall();
   const want = doc.last;
   const showing = state.source?.url ? playlistKey(state.source.url) : null;
   if (want?.url && playlistKey(want.url) !== showing && (reason === 'switch' || !state.channels.length)) {
@@ -372,7 +369,7 @@ function catalogIndex(kind, onProgress) {
 }
 
 async function moreLike(item, details, onProgress) {
-  if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Playback → Ratings to see recommendations.' };
+  if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Account & sync to see recommendations.' };
   const kind = kindOf(item) === 'series' ? 'series' : 'movie';
   const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
   if (!ref) return { items: [], note: 'TMDB doesn’t know this title, so there are no recommendations.' };
@@ -385,7 +382,7 @@ async function moreLike(item, details, onProgress) {
 }
 
 async function forYou(kind, onProgress) {
-  if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Playback → Ratings to get personalized picks.' };
+  if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Account & sync to get personalized picks.' };
   const index = await catalogIndex(kind, onProgress);
   const seeds = index.items.map((item) => {
     const watched = getProgress(item);
@@ -1471,7 +1468,7 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
   vrPanel?.draw();
   const sources = streamCandidates(ch);
   if (!sources.length) {
-    const msg = 'This http:// stream can’t play on an https:// page without a proxy. Set one under Settings → Playback → Proxy.';
+    const msg = 'This http:// stream can’t play on an https:// page without a proxy. Set one under Settings → Playback → Advanced.';
     setStatus(msg); toast(msg, true);
     theater.setPlaceholder('Stream blocked', ch.name);
     return;
@@ -1704,11 +1701,6 @@ const airplay = (() => {
     icon: '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M6 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2"/><path fill="currentColor" d="M12 14l6 7H6z"/></svg>',
   };
 })();
-
-function playDirect(url) {
-  if (!url) return;
-  play({ id: url, url, name: url.split('/').pop().split('?')[0] || url, group: 'Direct', logo: '', num: 0, layout: null });
-}
 
 function step(dir) {
   // In a series, ⏮/⏭ go to the previous/next episode (across seasons), not the channel list.
@@ -2127,23 +2119,6 @@ $('pfDelete').onclick = () => busy($('pfDelete'), async () => {
   toast(`Deleted “${p.name}”`);
 });
 
-// ---------- TV background colour ----------
-function renderTvWall() {
-  const v = profiles.doc.tvWall || TV_WALL_DEFAULT;
-  $('tvWall').value = v;
-  for (const b of $('tvWallSwatches').children) b.classList.toggle('on', b.dataset.hex === v);
-}
-const setTvWall = (v) => { profiles.update((d) => { d.tvWall = v === TV_WALL_DEFAULT ? '' : v; }); renderTvWall(); };
-for (const [name, hex] of TV_WALLS) {
-  const b = document.createElement('button');
-  b.className = 'swatch'; b.dataset.hex = hex; b.title = name; b.style.background = hex; b.setAttribute('aria-label', name);
-  b.onclick = () => setTvWall(hex);
-  $('tvWallSwatches').append(b);
-}
-$('tvWall').onchange = (e) => setTvWall(e.target.value);
-$('tvWallReset').onclick = () => setTvWall(TV_WALL_DEFAULT);
-renderTvWall();
-
 // ---------- Linking a TV from this device ----------
 // A TV that's open on the same network (same public IP) is listed here, so linking needs no typing.
 let nearbyTvs = [];
@@ -2269,8 +2244,6 @@ $('copyLog').onclick = async () => {
   try { await navigator.clipboard.writeText($('playbackLog').textContent); toast('Playback log copied'); }
   catch { toast('Couldn’t copy. Select the text and copy it manually.', true); }
 };
-$('playDirect').onclick = () => playDirect($('directUrl').value.trim());
-$('directUrl').onkeydown = (e) => { if (e.key === 'Enter') $('playDirect').click(); };
 
 for (const p of PRESETS) {
   const b = document.createElement('button');
@@ -2280,32 +2253,6 @@ for (const p of PRESETS) {
   $('presets').append(b);
 }
 
-let foundSources = [];
-$('findSources').onclick = () => busy($('findSources'), async () => {
-  const status = $('sourceFinderStatus');
-  const select = $('foundSource');
-  const load = $('loadFoundSource');
-  status.textContent = 'Checking recent Reddit posts…';
-  select.replaceChildren(new Option('Searching…', ''));
-  select.disabled = true;
-  load.disabled = true;
-  try {
-    const result = await findLatestSources(smartFetch);
-    foundSources = result.sources;
-    select.replaceChildren(...foundSources.map((source, index) => new Option(source.name, String(index))));
-    select.disabled = false;
-    load.disabled = false;
-    status.textContent = `${foundSources.length} sources found in “${result.title}”.`;
-  } catch (err) {
-    foundSources = [];
-    select.replaceChildren(new Option('No sources found', ''));
-    status.textContent = err.message;
-  }
-});
-$('loadFoundSource').onclick = () => {
-  const source = foundSources[+$('foundSource').value];
-  if (source) loadPlaylistUrl(source.url, source.name);
-};
 
 for (const b of $('modeSeg').children) b.onclick = () => applyMode(b.dataset.mode);
 const saveProxyUrl = async () => {
