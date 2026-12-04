@@ -44,6 +44,13 @@ final class TunerUITests: XCTestCase {
         note(name)
     }
 
+    // Plays the second channel in the Live grid and leaves it playing (for the "opens on the last channel" check)
+    func testPlayChannel() {
+        press(.down, "down-1")
+        press(.down, "down-2")
+        press(.select, "play", wait: 6)
+    }
+
     func testGuideOverPicture() {
         note("launch")
         press(.down, "down-to-chips")
