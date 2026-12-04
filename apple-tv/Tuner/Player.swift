@@ -157,9 +157,8 @@ struct PlayerView: View {
         .ignoresSafeArea()
         .onPlayPauseCommand { vlc.togglePause(); showInfo() }
         .onExitCommand {
-            if guideOpen { closeGuide() }
-            else if infoVisible, case .live = item { infoVisible = false }
-            else { dismiss() }
+            // Back closes the guide, then leaves the picture: two presses at most
+            if guideOpen { closeGuide() } else { dismiss() }
         }
         .onAppear {
             focus = .video
