@@ -21,6 +21,7 @@ import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex } from './tv-wall.js';
 import { installBackToMenu } from './back-nav.js';
+import { leftText, progressOf, scheduleFor, nearestCorner, nextCorner } from './schedule.js';
 
 if (/TunerTV/.test(navigator.userAgent) || window.__tunerWeb) initTV();
 
@@ -350,8 +351,17 @@ function initTV() {
   function playFromHome(ch) {
     if (ch?._none) { T().toast('None of your channels is showing this game'); return; }
     if (WEB && casting()) { T().play(ch._real || ch); markRowsPlaying(); return; }
+    // The three-pane guide: the first press plays the channel in the window, a second press on it goes full screen
+    const real = ch._real || ch, cur = O().state.current;
+    const same = !!cur && (cur === real || cur.id === real.id) && html.classList.contains('tv-picture'); // already on screen (a stalled one is tuned again)
+    if (guideOn() && kindOf(real) === 'live' && !same) {
+      T().play(real);
+      markRowsPlaying();
+      paintCap(ch);
+      return;
+    }
     closeHome();
-    T().play(ch._real || ch);
+    if (!same) T().play(real);
   }
   // A film or episode started from its page or the controls: back to the guide, since the picture is on the TV.
   const backToGuideIfCasting = () => { if (WEB && casting() && screen() === 'player') openHome({ menu: true, keepTab: true }); };
@@ -433,6 +443,7 @@ function initTV() {
   setInterval(() => {
     const v = T()?.video;
     html.classList.toggle('tv-picture', !!v && !!O().state.current && v.readyState >= 2 && !v.ended && v.videoWidth > 0);
+    if (O()) syncPicture();
   }, 700);
 
   // ---------- Background colour ----------
@@ -764,13 +775,18 @@ function initTV() {
     }
     b.dataset.i = i; // position in listCache; ids can repeat when a provider lists a stream twice
     b.classList.toggle('playing', ch === O().state.current);
-    b.innerHTML = `<img alt="" referrerpolicy="no-referrer"><span class="meta"><b></b><small></small><i class="prog"><u></u></i></span><span class="star">★</span>`;
+    b.classList.add('chan');
+    b.innerHTML = `<span class="ch-num"></span><img alt="" referrerpolicy="no-referrer"><i class="ch-mono" hidden></i><span class="meta"><b></b><small></small><i class="prog"><u></u></i></span><span class="star">★</span>`;
     b.querySelector('b').textContent = view === 'now' && nowMap.get(ch) ? titleOf(nowMap.get(ch)) : (ch.clean || cleanName(ch.name));
-    if (ch.logo) b.querySelector('img').src = ch.logo; else b.querySelector('img').style.display = 'none';
+    if (ch.num) b.querySelector('.ch-num').textContent = ch.num;
+    if (ch.logo) b.querySelector('img').src = ch.logo;
+    else { b.querySelector('img').style.display = 'none'; const m = b.querySelector('.ch-mono'); m.hidden = false; m.textContent = monogram(ch.clean || cleanName(ch.name)); }
     b.querySelector('.star').style.visibility = T().isFav(ch.id) ? 'visible' : 'hidden';
     paintRow(b, ch);
     return b;
   }
+  // Two letters for a channel without a logo ("CBS News Detroit" → "CN"), skipping country prefixes like "US -"
+  const monogram = (n) => { const w = stripLang(n).replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean); return ((w[0]?.[0] || '') + (w[1]?.[0] || w[0]?.[1] || '')).toUpperCase(); };
   const scoreView = () => view === 'now' && genre === SCORES;
   const posterView = () => view === 'now' && genre === 'Movies';
   const titleOf = (it) => it.sp?.title || it.p.title;
@@ -782,7 +798,7 @@ function initTV() {
       const it = nowMap.get(ch);
       if (!it) return;
       const small = b.querySelector('small'), prog = b.querySelector('.prog');
-      small.textContent = `${ch.clean || cleanName(ch.name)}  ·  ${it.sp?.status ? `${it.sp.status}  ·  ` : ''}until ${fmtClock(it.p.stop)}`;
+      small.textContent = `${ch.clean || cleanName(ch.name)}  ·  ${it.sp?.status ? `${it.sp.status}  ·  ` : ''}${leftText(it.p)}`;
       small.style.display = '';
       prog.classList.add('on');
       prog.firstElementChild.style.width = `${Math.round(Math.min(100, Math.max(0, ((Date.now() - it.p.start) / (it.p.stop - it.p.start)) * 100)))}%`;
@@ -791,7 +807,7 @@ function initTV() {
     const nn = T().guide.peek(ch); // looks only; requestAround() asks for what's near the cursor
     const small = b.querySelector('small'), prog = b.querySelector('.prog');
     if (nn?.now) {
-      small.textContent = `${nn.now.title}${nn.next ? `  ·  next ${nn.next.title}` : ''}`;
+      small.textContent = `${nn.now.title}  ·  ${leftText(nn.now)}`;
       small.style.display = '';
       prog.classList.add('on');
       prog.firstElementChild.style.width = `${Math.round(((Date.now() - nn.now.start) / (nn.now.stop - nn.now.start)) * 100)}%`;
@@ -850,7 +866,14 @@ function initTV() {
     const row = e.target.closest?.('.tvh-row');
     if (row && tab === 'vod') { vodFocusI = +row.dataset.i; return; }
     if (row && tab === 'search' && kindOf(listCache[+row.dataset.i]) !== 'live') return;
-    if (row) { requestAround(+row.dataset.i); paintInfo(listCache[+row.dataset.i]); }
+    if (row) { requestAround(+row.dataset.i); paintInfo(listCache[+row.dataset.i]); if (guideOn() && tab === 'live') paintCap(listCache[+row.dataset.i]); }
+  });
+  // With a mouse, pointing at a row is enough to see its schedule
+  bodyEl.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse' || !guideOn() || tab !== 'live') return;
+    const row = e.target.closest?.('.tvh-row');
+    const ch = row && listCache[+row.dataset.i];
+    if (ch && ch !== capCh) paintCap(ch);
   });
 
   function drawSearchResults() {
@@ -1286,35 +1309,162 @@ function initTV() {
   // the show carrying on in a window on the right. Without a picture it is the plain full-screen Home.
   const cap = el('div', 'tvh-cap');
   home.append(cap);
-  function paintCap() {
-    const c = O().state.current;
-    const nn = c && T().guide.nowNext(c);
-    const p = nn?.now, pct = p ? Math.round(Math.min(100, Math.max(0, ((Date.now() - p.start) / ((p.stop - p.start) || 1)) * 100))) : 0;
-    cap.innerHTML = c ? `<b>${esc(c.clean || cleanName(c.name))}</b>${p ? `<div class="cap-now">${esc(p.title)} <small>until ${esc(fmtClock(p.stop))}</small></div><i class="prog on"><u style="width:${pct}%"></u></i>${p.desc && p.desc.length > 3 ? `<p class="cap-desc">${esc(p.desc)}</p>` : ''}${nn.next ? `<div class="cap-next"><b>Next</b> ${esc(nn.next.title)} <small>${esc(fmtClock(nn.next.start))}</small></div>` : ''}` : ''}<small class="dim">${QB ? 'Stick ▲▼ to move, trigger on a channel to watch it. Click the picture to go back.' : 'Back returns to the picture'}</small>` : '';
+  // The channel the details panel describes: the highlighted row, else what's playing
+  let capCh = null;
+  const capPrev = el('div', 'tvh-prev');
+  document.body.append(capPrev); // above the picture window, which sits above Home
+  function paintCap(ch) {
+    if (ch !== undefined) capCh = ch;
+    const cur = O().state.current;
+    let c = capCh?._real || capCh;
+    if (!c || c._none || c._day || kindOf(c) !== 'live') c = cur && kindOf(cur) === 'live' ? cur : null;
+    if (!c && tab === 'live') c = listCache.map((x) => x?._real || x).find((x) => x && !x._none && !x._day && kindOf(x) === 'live') || null; // nothing picked yet: the first channel
+    // The empty picture window: nothing is playing yet, or a channel is still tuning
+    capPrev.innerHTML = cur ? `<b>Tuning…</b><small>${esc(cur.clean || cleanName(cur.name))}</small>` : `<b>Nothing playing</b><small>${WEB && !QB ? 'Pick a channel to watch it here' : 'Press OK on a channel to watch it here'}</small>`;
+    if (!c) { cap.innerHTML = ''; return; }
+    const playingIt = !!cur && (c === cur || c.id === cur.id);
+    const list = T().guide.programmes(c); // schedules a load when it isn't known yet
+    const now = Date.now();
+    const sched = scheduleFor(list, now);
+    const live = sched.find((x) => x.live)?.p;
+    const name = c.clean || cleanName(c.name);
+    const logo = c.logo ? `<img alt="" src="${esc(c.logo)}" referrerpolicy="no-referrer">` : `<i class="ch-mono">${esc(monogram(name))}</i>`;
+    const tag = playingIt ? '<span class="cap-tag on">Playing</span>' : `<span class="cap-tag">${WEB && !QB ? 'Tap to watch' : 'OK to watch'}</span>`;
+    const parts = [`<div class="cap-head">${logo}<div class="cap-id"><b>${esc(name)}</b><span class="cap-sub">${tag}<small>${c.num ? `${c.num} · ` : ''}${esc(c.group || '')}</small></span></div></div>`];
+    if (live) {
+      parts.push(`<div class="cap-now"><b>${esc(live.title)}</b><small>${esc(fmtClock(live.start))} – ${esc(fmtClock(live.stop))} · ${esc(leftText(live, now))}</small></div>`);
+      parts.push(`<i class="prog on"><u style="width:${Math.round(progressOf(live, now) * 100)}%"></u></i>`);
+      if (live.desc && live.desc.length > 3) parts.push(`<p class="cap-desc">${esc(live.desc)}</p>`);
+    }
+    if (sched.length) {
+      let day = '';
+      const rows = [];
+      for (const x of sched) {
+        if (x.day !== day) { if (day || x.day !== 'Today') rows.push(`<li class="day">${esc(x.day)}</li>`); day = x.day; }
+        rows.push(`<li class="${x.live ? 'live' : x.past ? 'past' : ''}"><span class="t">${esc(fmtClock(x.p.start))}</span><span class="n">${esc(x.p.title)}</span>${x.live ? '<em>LIVE</em>' : ''}</li>`);
+      }
+      parts.push(`<ol class="cap-sched">${rows.join('')}</ol>`);
+    } else if (!list) parts.push('<small class="dim">Loading the schedule…</small>');
+    else parts.push('<small class="dim">No programme guide for this channel</small>');
+    cap.innerHTML = parts.join('');
   }
-  setInterval(() => { if (document.documentElement.classList.contains('guide-mode')) paintCap(); }, 2000); // guide data arrives late
-  // The picture window belongs to Live. Movies, Shows and Settings are the full-width menu.
+  setInterval(() => { if (html.classList.contains('guide-mode')) paintCap(); }, 2000); // guide data arrives late, programmes change
+  // ---------- The picture while you browse ----------
+  // With Home open on Live and room for it (TV, Quest, a computer, an iPad on its side), the guide is three panes:
+  // categories, channels, and the picture in a window with the highlighted channel's schedule under it. Anywhere
+  // else in Home or on a title's page, a playing picture shrinks into a mini player in a corner.
   let guideSession = false, savedNav = null, guidePictureReturn = null;
-  function syncGuideMode() {
-    const on = guideSession && tab === 'live';
-    document.documentElement.classList.toggle('guide-mode', on);
+  const wide = () => !WEB || QB || (innerWidth >= 1000 && innerHeight >= 520); // a TV's WebView is often 960 × 540
+  const guideOn = () => html.classList.contains('guide-mode');
+  const miniOn = () => html.classList.contains('mini-player');
+  let miniCorner = (() => { try { return localStorage.getItem('tuner.miniCorner') || 'br'; } catch { return 'br'; } })();
+  const ICON = {
+    play: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>',
+    sound: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>',
+    muted: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>',
+    move: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>',
+    full: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  };
+  const mini = el('div', 'mini-bar hidden');
+  mini.innerHTML = `<button data-a="play" aria-label="Pause"></button><button data-a="full" class="mini-name"></button><button data-a="mute" aria-label="Mute"></button>
+    <button data-a="move" aria-label="Move to another corner" title="Move (drag, or tap for the next corner)">${ICON.move}</button><button data-a="full" aria-label="Full screen" title="Full screen">${ICON.full}</button><button data-a="close" aria-label="Stop and close" title="Stop and close">${ICON.close}</button>`;
+  document.body.append(mini);
+  function paintMini() {
+    const v = T()?.video, c = O()?.state.current;
+    if (!v || !c) return;
+    const pb = mini.querySelector('[data-a="play"]'), mb = mini.querySelector('[data-a="mute"]');
+    pb.innerHTML = v.paused ? ICON.play : ICON.pause; pb.setAttribute('aria-label', v.paused ? 'Play' : 'Pause');
+    mb.innerHTML = v.muted ? ICON.muted : ICON.sound; mb.setAttribute('aria-label', v.muted ? 'Unmute' : 'Mute');
+    const n = mini.querySelector('.mini-name');
+    const label = kindOf(c) === 'live' ? (c.clean || cleanName(c.name)) : playLabels(c).title;
+    n.textContent = label; n.title = `${label}: full screen`;
+  }
+  function miniFull() {
+    if (isOpen.detail()) closeDetail(false);
+    if (isOpen.home()) closeHome();
+    syncPicture();
+  }
+  mini.addEventListener('click', (e) => {
+    const a = e.target.closest('button')?.dataset.a;
+    const v = T().video;
+    if (a === 'play') { T().togglePlay(); setTimeout(paintMini, 50); }
+    else if (a === 'mute') { v.muted = !v.muted; paintMini(); }
+    else if (a === 'move') { if (!miniDragged) setCorner(nextCorner(miniCorner)); }
+    else if (a === 'full') miniFull();
+    else if (a === 'close') {
+      T().stop();
+      html.classList.remove('tv-picture');
+      syncPicture();
+      markRowsPlaying();
+      (bodyEl.querySelector('.tvh-row') || tabsEl.querySelector('.tvh-tab.on'))?.focus();
+    }
+  });
+  function setCorner(c) {
+    miniCorner = c;
+    try { localStorage.setItem('tuner.miniCorner', c); } catch { /* fine */ }
+    for (const k of ['br', 'bl', 'tl', 'tr']) html.classList.toggle(`mini-${k}`, k === c);
+  }
+  setCorner(miniCorner);
+  // Drag the move handle (mouse or finger): the window follows, and snaps to the nearest corner when let go
+  let miniDrag = null, miniDragged = false, miniReturn = null;
+  mini.querySelector('[data-a="move"]').addEventListener('pointerdown', (e) => {
+    miniDragged = false;
+    miniDrag = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  });
+  mini.querySelector('[data-a="move"]').addEventListener('pointermove', (e) => {
+    if (!miniDrag) return;
+    const dx = e.clientX - miniDrag.x, dy = e.clientY - miniDrag.y;
+    if (!miniDragged && Math.hypot(dx, dy) < 8) return;
+    miniDragged = true;
+    for (const x of [$('flatStage'), mini]) if (x) x.style.translate = `${dx}px ${dy}px`;
+  });
+  const endDrag = (e) => {
+    if (!miniDrag) return;
+    miniDrag = null;
+    if (!miniDragged) return;
+    const r = $('flatStage')?.getBoundingClientRect();
+    for (const x of [$('flatStage'), mini]) if (x) x.style.translate = '';
+    if (r) setCorner(nearestCorner(r.left + r.width / 2, r.top + r.height / 2, innerWidth, innerHeight));
+    setTimeout(() => { miniDragged = false; }, 0); // the click that follows a drag doesn't also step the corner
+    e.preventDefault?.();
+  };
+  mini.querySelector('[data-a="move"]').addEventListener('pointerup', endDrag);
+  mini.querySelector('[data-a="move"]').addEventListener('pointercancel', endDrag);
+  for (const ev of ['play', 'pause', 'volumechange']) T()?.video?.addEventListener(ev, paintMini);
+  addEventListener('o3xr-ready', () => { for (const ev of ['play', 'pause', 'volumechange']) T().video.addEventListener(ev, paintMini); }, { once: true });
+  function syncPicture() {
     const stage = $('flatStage');
+    const cur = O()?.state.current;
+    const guide = !!stage && isOpen.home() && tab === 'live' && wide();
+    const miniNow = !!stage && !!cur && !casting() && !guide && (isOpen.home() || isOpen.detail()) && !isOpen.setup();
+    const was = guideOn();
+    html.classList.toggle('guide-mode', guide);
+    html.classList.toggle('mini-player', miniNow);
+    mini.classList.toggle('hidden', !miniNow);
+    if (!miniNow && mini.contains(document.activeElement)) document.activeElement.blur();
+    if (miniNow) paintMini();
     if (stage) {
-      if (on) {
-        stage.setAttribute('tabindex', '0');
+      const clickable = (guide && !!cur) || miniNow;
+      if (clickable) {
+        stage.setAttribute('tabindex', guide ? '0' : '-1');
         stage.setAttribute('role', 'button');
         stage.setAttribute('aria-label', 'Return to full-screen playback');
       } else {
         stage.removeAttribute('tabindex');
         stage.removeAttribute('role');
         stage.removeAttribute('aria-label');
-        guidePictureReturn = null;
       }
+      if (!guide) guidePictureReturn = null;
     }
-    if (on) paintCap();
+    if (guide && !was) paintCap();
   }
+  const syncGuideMode = syncPicture;
+  addEventListener('resize', () => syncPicture());
   function focusGuidePicture(from) {
-    if (!guideSession || tab !== 'live') return false;
+    if (!guideOn() || tab !== 'live' || !O().state.current) return false;
     const stage = $('flatStage');
     if (!stage) return false;
     guidePictureReturn = from;
@@ -2043,6 +2193,7 @@ function initTV() {
     detail.classList.remove('hidden');
     ready();
     paintDetail();
+    syncPicture();
     detail.querySelector('[data-k="primary"]')?.focus();
     T().vod.rating(item);
     T().vod.details(item).then((d) => { if (seq === dSeq) { dData = d; paintDetail(); } })
@@ -2053,6 +2204,7 @@ function initTV() {
     detail.classList.add('hidden');
     document.documentElement.classList.remove('detail-open');
     document.activeElement?.blur?.();
+    syncPicture();
     if (viaBack && vodReturn) { vodReturn = false; openHome({ keepTab: true }); }
   }
   const playFromDetail = (item, at) => { vodReturn = false; closeDetail(false); T().vod.play(item, at || 0); backToGuideIfCasting(); };
@@ -2283,7 +2435,7 @@ function initTV() {
   function homeNav(key, e) {
     const t = document.activeElement;
     const picture = $('flatStage');
-    if (guideSession && tab === 'live' && t === picture) {
+    if (guideOn() && tab === 'live' && t === picture) {
       if (key === 'ArrowLeft') {
         const target = guidePictureReturn && home.contains(guidePictureReturn) && visible(guidePictureReturn)
           ? guidePictureReturn
@@ -2342,7 +2494,7 @@ function initTV() {
         (chip || tabsEl.querySelector('.tvh-tab.on'))?.focus();
         return true;
       }
-      if (key === 'ArrowRight' && guideSession && tab === 'live') {
+      if (key === 'ArrowRight' && guideOn() && tab === 'live') {
         const rect = t.getBoundingClientRect();
         const hasTileToRight = grid && [...bodyEl.querySelectorAll('.tvh-row')].some((row) => row !== t && row.offsetTop === t.offsetTop && row.getBoundingClientRect().left > rect.left);
         if (!hasTileToRight && focusGuidePicture(t)) return true;
@@ -2369,10 +2521,17 @@ function initTV() {
         }
         return true;
       }
-      moveRepeated(bodyEl, key, e);
+      if (moveRepeated(bodyEl, key, e) === false && key === 'ArrowRight') toMini();
       return true;
     }
     return false;
+  }
+  // ▶ past the right edge of Home or a title's page reaches the mini player's buttons
+  function toMini() {
+    if (!miniOn()) return false;
+    miniReturn = document.activeElement;
+    mini.querySelector('button').focus();
+    return true;
   }
   let synthetic = false, heldDirection = '', heldDirectionAt = 0;
   function moveRepeated(root, key, e) {
@@ -2424,6 +2583,15 @@ function initTV() {
       if (goBack()) { e.preventDefault(); e.stopImmediatePropagation(); }
       return;
     }
+    // The mini player's buttons: ◀ ▶ along them, ▲ (or ◀ from the first) back to where you came from
+    if (DIR[e.key] && mini.contains(document.activeElement)) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const bs = [...mini.querySelectorAll('button')], i = bs.indexOf(document.activeElement);
+      if (e.key === 'ArrowRight') bs[Math.min(bs.length - 1, i + 1)].focus();
+      else if (e.key === 'ArrowLeft' && i > 0) bs[i - 1].focus();
+      else if (e.key !== 'ArrowDown') ((miniReturn?.isConnected && visible(miniReturn)) ? miniReturn : (s === 'detail' ? detail : bodyEl).querySelector('button'))?.focus();
+      return;
+    }
     if (s !== 'player') {
       const root = s === 'setup' ? setup : s === 'gallery' ? $('gallery') : s === 'detail' ? detail : s === 'controls' ? controls : home;
       if (typing && (!DIR[e.key] || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return; // let the keyboard type
@@ -2437,7 +2605,9 @@ function initTV() {
       if (DIR[e.key]) {
         e.preventDefault(); e.stopImmediatePropagation();
         const scroll = s === 'gallery' ? document.activeElement?.closest?.('.gallery-scroll') : null;
-        moveRepeated(scroll || root, e.key, e);
+        const moved = moveRepeated(scroll || root, e.key, e);
+        // Nothing further right: the mini player's controls
+        if (moved === false && e.key === 'ArrowRight' && (s === 'home' || s === 'detail')) toMini();
         return;
       }
       if ((e.key === 'Enter' || (e.key === ' ' && document.activeElement === $('flatStage'))) && !typing) {
@@ -2603,7 +2773,8 @@ function initTV() {
     // Tap the picture for the controls (pause, seek, audio, captions, episodes, guide). In Quest Browser the trigger on
     // live TV opens the guide instead (the picture shrinks into its corner), and on a film the controls.
     $('flatStage')?.addEventListener('click', () => {
-      if (screen() === 'home' && guideSession && tab === 'live') closeHome();
+      if (miniOn() && (screen() === 'home' || screen() === 'detail')) miniFull();
+      else if (screen() === 'home' && guideOn() && tab === 'live' && O().state.current) closeHome();
       else if (QB && screen() === 'player' && O().state.current && !isVod()) openHome();
       else if (!nativeAppleControls && screen() === 'player' && O().state.current) openControls();
     });

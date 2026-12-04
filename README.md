@@ -42,7 +42,7 @@ controller's ray is the pointer:
 |---|---|---|
 | **Trigger on the picture** | Guide: the list on the left, the picture in the corner. Click the picture to go back. | Playback controls |
 | **Thumbstick ▲▼** | Opens the guide (nothing changes until you pick a channel) | Skip 10 s |
-| **In the guide** | Stick ▲▼ moves the highlight one channel at a time; the trigger on a channel watches it | |
+| **In the guide** | Stick ▲▼ moves the highlight one channel at a time; the trigger on a channel plays it in the window, a second trigger goes full screen | |
 | **Thumbstick ◀▶** | Shows what's on | Skip 10 s |
 | **☰ Menu** (top left) | Movies, Shows, Search, Settings | |
 
@@ -51,6 +51,17 @@ extra trip. Quest Browser therefore defaults to the **Large** buffer (**Playback
 [home proxy](#home-proxy-when-cloudflare-cant-reach-your-provider) shortens the trip. The native Quest app connects to
 the provider directly. The 3D theater and VR are still there under **Playback → Display → 3D theater**. Outside VR the theater's screen fills the
 window by default (**Screen → Fill the window**; turn it off to sit in the cinema).
+
+## Live guide and mini player
+
+On a TV, a headset, a computer or an iPad on its side, **Live** is three panes: categories with their counts, the
+channels (number, logo, what's on and how many minutes are left), and the picture in a window with the highlighted
+channel's details under it: what's on now, and today's and tomorrow's schedule with the current programme marked
+**LIVE**. The first OK (or tap) on a channel plays it in the window; OK again on the playing channel goes full screen.
+
+Anywhere else in Home (Movies, Shows, Settings, Search, or Live on a phone) and on a title's page, a playing picture
+becomes a **mini player** in a corner: pause, mute, move (drag it, or tap for the next corner), full screen and close
+(stops playback). With a remote, ▶ past the right edge of the screen reaches its buttons.
 
 ## Phones and tablets
 
