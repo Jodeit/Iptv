@@ -37,6 +37,15 @@ enum Store {
         get { d.string(forKey: "playlistKey") }
         set { d.set(newValue, forKey: "playlistKey") }
     }
+    // The live channel last watched, and whether the app opens straight on it
+    static var lastChannel: String? {
+        get { d.string(forKey: "lastChannel") }
+        set { d.set(newValue, forKey: "lastChannel") }
+    }
+    static var resumeLast: Bool {
+        get { d.object(forKey: "resumeLast") as? Bool ?? true }
+        set { d.set(newValue, forKey: "resumeLast") }
+    }
     static var lastCategory: String? {
         get { d.string(forKey: "lastCategory") }
         set { d.set(newValue, forKey: "lastCategory") }

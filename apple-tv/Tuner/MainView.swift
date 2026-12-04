@@ -36,8 +36,23 @@ struct MainView: View {
         .fullScreenCover(item: $playback.item) { item in
             PlayerView(start: item).environmentObject(app)
         }
-        .onAppear(perform: handleSiri)
+        .onAppear {
+            let asked = siri.ask != nil
+            handleSiri()
+            if !asked { resumeLast() } else { Self.resumed = true }
+        }
         .onChange(of: siri.ask) { _, _ in handleSiri() }
+    }
+
+    // Like a cable box: the app opens on the channel you were watching, once per launch, unless Siri asked for something.
+    // Back from the picture lands on Live as usual.
+    private static var resumed = false
+    private func resumeLast() {
+        guard !Self.resumed else { return }
+        Self.resumed = true
+        guard Store.resumeLast, playback.item == nil, let id = Store.lastChannel,
+              let i = app.channels.firstIndex(where: { $0.id == id }) else { return }
+        playback.item = .live(app.channels, i)
     }
 
     // A Siri request (SiriIntents.swift): tune to the channel, or open Search with the words
@@ -46,6 +61,7 @@ struct MainView: View {
         siri.ask = nil
         switch ask {
         case .search(let q):
+            playback.item = nil
             tab = 0
             siri.search = q
         case .play(let id):
@@ -273,6 +289,7 @@ struct ChannelList: View {
 // ---------- Settings: profile, playlist, unlink ----------
 struct SettingsView: View {
     @EnvironmentObject var app: AppModel
+    @State private var resumeLast = Store.resumeLast
 
     var body: some View {
         ScrollView {
@@ -298,6 +315,8 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Toggle("Open on the last channel watched", isOn: $resumeLast)
+                    .onChange(of: resumeLast) { _, on in Store.resumeLast = on }
                 Button("Reload channels and guide") { if let p = app.playlist { Task { await app.open(p) } } }
                 Button("Unlink this Apple TV", role: .destructive) { app.unlink() }
                 Text("Tuner for Apple TV \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
