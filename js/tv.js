@@ -2134,7 +2134,19 @@ function initTV() {
   const HERO_MS = 8000;
   const heroCache = { movie: null, series: null }; // kind → { n, slides }
   let heroLoading = '', heroTimer = 0, heroRestore = false;
-  const heroWanted = () => tab === 'vod' && !vodTag[vodKind] && !!T().vod.trending && T().vod.hasMeta();
+  const heroWanted = () => tab === 'vod' && !vodTag[vodKind];
+  const heroTrending = () => !!T().vod.trending && T().vod.hasMeta();
+  // Without TMDB (or when none of this week's trending titles is in your catalog): the newest titles with art
+  function heroFallback(kind, items) {
+    const pick = items.filter((it) => it.logo || it.backdrop).sort((a, b) => (b.added || 0) - (a.added || 0) || (b.rating || 0) - (a.rating || 0)).slice(0, 8);
+    return pick.map((item, i) => {
+      const t = T().vod.title ? T().vod.title(item) : null;
+      return {
+        item, title: t?.title || item.clean || cleanName(item.name), overview: item.plot || '', year: item.year || '', vote: item.rating > 0 ? +item.rating : 0, genres: [],
+        rank: i + 1, backdrop: item.backdrop || '', poster: item.logo || '', logo: '', kicker: item.added ? `New ${kind === 'series' ? 'on Shows' : 'in Movies'}` : 'Spotlight',
+      };
+    });
+  }
   // Puts the banner on top of the grid if its titles are known; otherwise looks them up and adds it when they arrive.
   function mountHero() {
     if (!heroWanted() || !bodyEl.querySelector('.tvh-row:not(.skel)')) return;
@@ -2146,7 +2158,8 @@ function initTV() {
     if (!stale || heroLoading === kind || !items.length) return;
     heroLoading = kind;
     const n = items.length;
-    T().vod.trending(kind, items).then((slides) => {
+    (heroTrending() ? T().vod.trending(kind, items).catch(() => null) : Promise.resolve(null)).then((found) => {
+      const slides = found?.length ? found : heroFallback(kind, items);
       heroCache[kind] = { n, slides: slides || [] };
       if (tab !== 'vod' || vodKind !== kind || !heroWanted()) return;
       const old = bodyEl.querySelector('.tvh-hero');
@@ -2163,6 +2176,7 @@ function initTV() {
     h.innerHTML = `<span class="hero-art">${slides.map(() => '<i></i>').join('')}</span><span class="hero-shade"></span>
       <span class="hero-info"></span>
       <span class="hero-dots">${slides.map((_, i) => `<i data-i="${i}"></i>`).join('')}</span>
+      <span class="hero-strip">${slides.map((x, i) => `<i data-i="${i}">${x.poster || x.item?.logo ? `<img alt="" loading="lazy" src="${esc(x.poster || x.item.logo)}" referrerpolicy="no-referrer">` : ''}</i>`).join('')}</span>
       ${WEB ? '<span class="hero-nav prev" aria-label="Previous">‹</span><span class="hero-nav next" aria-label="Next">›</span>' : ''}`;
     h._slides = slides;
     h.onclick = () => {
@@ -2172,7 +2186,8 @@ function initTV() {
       heroRestore = true;
       openVod(s.item, null);
     };
-    for (const d of h.querySelectorAll('.hero-dots i')) d.onclick = (e) => { e.stopPropagation(); heroShow(h, +d.dataset.i); };
+    for (const d of h.querySelectorAll('.hero-dots i, .hero-strip i')) d.onclick = (e) => { e.stopPropagation(); heroShow(h, +d.dataset.i); };
+    for (const img of h.querySelectorAll('.hero-strip img')) img.onerror = () => img.remove();
     h.querySelector('.hero-nav.prev')?.addEventListener('click', (e) => { e.stopPropagation(); heroStep(h, -1); });
     h.querySelector('.hero-nav.next')?.addEventListener('click', (e) => { e.stopPropagation(); heroStep(h, 1); });
     // Swipe on touch screens
@@ -2197,21 +2212,22 @@ function initTV() {
     const art = h.querySelectorAll('.hero-art i');
     art.forEach((a, j) => {
       // Load this backdrop and the next one only
-      if ((j === i || j === (i + 1) % art.length) && !a.style.backgroundImage) a.style.backgroundImage = `url("${h._slides[j].backdrop}")`;
+      const sj = h._slides[j];
+      if ((j === i || j === (i + 1) % art.length) && !a.style.backgroundImage && (sj.backdrop || sj.poster)) { a.style.backgroundImage = `url("${sj.backdrop || sj.poster}")`; a.classList.toggle('poster', !sj.backdrop); }
       a.classList.toggle('on', j === i);
     });
-    h.querySelectorAll('.hero-dots i').forEach((d, j) => d.classList.toggle('on', j === i));
+    h.querySelectorAll('.hero-dots i, .hero-strip i').forEach((d) => d.classList.toggle('on', +d.dataset.i === i));
     const p = T().vod.progress(s.item);
     const meta = [s.year || s.item.year, s.vote ? `★ ${s.vote.toFixed(1)}` : '', s.genres.slice(0, 2).join(', ')].filter(Boolean).map(esc).join('<em>·</em>');
     const info = h.querySelector('.hero-info');
-    info.innerHTML = `<span class="hero-kicker">#${s.rank} trending this week</span>
+    info.innerHTML = `<span class="hero-kicker">${esc(s.kicker || `#${s.rank} trending this week`)}</span>
       ${s.logo ? `<img class="hero-logo" alt="${esc(s.title)}" src="${esc(s.logo)}">` : ''}<b class="hero-title"${s.logo ? ' hidden' : ''}>${esc(s.title)}</b>
       <small class="hero-meta">${meta}</small>
       <span class="hero-plot">${esc(s.overview)}</span>
       <span class="hero-go">${p?.d ? 'Resume' : vodKind === 'series' ? 'Watch' : 'Play'}<small>${WEB ? '' : ' · OK'}</small></span>`;
     const logo = info.querySelector('.hero-logo');
     if (logo) logo.onerror = () => { logo.remove(); info.querySelector('.hero-title').hidden = false; };
-    h.setAttribute('aria-label', `${s.title}, number ${s.rank} trending this week`);
+    h.setAttribute('aria-label', `${s.title}, ${s.kicker || `number ${s.rank} trending this week`}`);
     // Restart the clock on every change, so a slide you just picked stays for the full time
     clearInterval(heroTimer);
     heroTimer = setInterval(() => {
