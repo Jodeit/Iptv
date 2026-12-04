@@ -68,7 +68,7 @@ function initTV() {
   const setPark = el('div', 'set-park');
   setPark.hidden = true;
   document.body.append(setPark);
-  for (const g of document.querySelectorAll('#panel .set-group')) setPark.append(g);
+  for (const g of document.querySelectorAll('#panel .set-group:not(.set-group .set-group)')) setPark.append(g);
   if (!WEB) $('sgFile').hidden = true; // no file picker on a TV
   const tabsEl = home.querySelector('.tvh-tabs'), chipsEl = home.querySelector('.tvh-chips'), bodyEl = home.querySelector('.tvh-body'), infoEl = home.querySelector('.tvh-info');
 
@@ -586,7 +586,7 @@ function initTV() {
     for (const pr of p.list()) add(pr.id, pr.name, esc(pr.name.trim().charAt(0).toUpperCase()));
     add(null, 'This device only', '·');
     const manage = el('button', 'tvh-pitem manage', 'Manage profiles…');
-    manage.onclick = () => { closeProfileMenu(); openSettingsSection('profiles'); };
+    manage.onclick = () => { closeProfileMenu(); openSettingsSection('account'); };
     menu.append(manage);
     document.body.append(menu);
     const r = anchor.getBoundingClientRect();
@@ -996,22 +996,28 @@ function initTV() {
   // One page: the sections down the left (across the top on a phone), the selected one on the right. With a remote,
   // the page follows focus as you move down the sections, like Live's categories; ▶ steps into it.
   const SET_SECTIONS = [
-    { k: 'playlists', label: 'Playlists' },
-    { k: 'add', label: 'Add a playlist', groups: ['sgAdd'] },
-    { k: 'filters', label: 'Channel filters', groups: ['sgFilter'] },
-    { k: 'playback', label: 'Playback', groups: ['sgPlayback', 'sgProxy'] },
-    { k: 'ratings', label: 'Ratings', groups: ['sgRatings'] },
-    { k: 'look', label: 'Background' }, // on the Quest app: your room or a wall colour
-    // The 3D theater's controls only mean something when the theater is the player (Playback → Display)
+    { k: 'playlists', label: 'Playlists' },       // your playlists, with the add form under them
+    { k: 'filters', label: 'Filters', groups: ['sgFilter'] },
+    { k: 'playback', label: 'Playback' },         // startup, player choices; technical ones folded under Advanced
+    { k: 'look', label: 'Look' },                 // background colour; on the Quest app, your room or a wall colour
+    // The 3D theater's controls only mean something when the theater is the player (Playback → Player)
     { k: '3d', label: '3D & theater', groups: ['sgXr3d', 'sgTheater'], when: () => !document.body.classList.contains('flat') },
-    { k: 'profiles', label: 'Profiles & sync', groups: ['sgProfile'] },
+    { k: 'account', label: 'Account & sync', groups: ['sgProfile', 'sgRatings'] },
   ];
+  // Older names for sections, from links and toasts that still use them
+  const SET_ALIASES = { add: 'playlists', profiles: 'account', ratings: 'account' };
+  // Flat player or 3D theater is only a real choice where VR is possible (or someone already picked one).
+  let canTheater = !!(window.__tunerHeadset || /OculusBrowser|Quest|Pico|Wolvic/i.test(navigator.userAgent));
+  try { if (/"display":"(flat|theater)"/.test(localStorage.getItem('o3xr.settings') || '')) canTheater = true; } catch { /* default */ }
+  navigator.xr?.isSessionSupported?.('immersive-vr').then((ok) => { if (ok) canTheater = true; }).catch(() => {});
   const setSections = () => SET_SECTIONS.filter((x) => !x.when || x.when());
   function parkSettings() {
-    for (const g of bodyEl.querySelectorAll(':scope > .set-group')) setPark.append(g);
+    // Top-level groups only (a group can sit inside another, like the file picker in Add a playlist), including
+    // ones inside a folded Advanced area
+    for (const g of bodyEl.querySelectorAll('.set-group:not(.set-group .set-group)')) setPark.append(g);
   }
   function openSettingsSection(k) {
-    setSec = k;
+    setSec = SET_ALIASES[k] || k;
     if (!isOpen.home()) openHome();
     if (tab === 'phone') { renderChips(); renderBody(false); } else goTab('phone');
     chipsEl.querySelector('.tvh-chip.on')?.focus();
@@ -1039,9 +1045,9 @@ function initTV() {
     bodyEl.dataset.sec = setSec;
     if (setSec === 'playlists') return renderPlaylists();
     if (setSec === 'look') return renderLook();
-    if (setSec === 'add' && !WEB) bodyEl.append(el('p', 'tvh-note', `Typing a link is quicker on your phone: open <b>${esc(host)}</b>, then Settings → Add a playlist. It shows up here within a minute.`));
+    if (setSec === 'playback') return renderPlayback();
     for (const id of SET_SECTIONS.find((x) => x.k === setSec).groups) bodyEl.append($(id));
-    if (setSec === 'profiles') {
+    if (setSec === 'account') {
       const p = P(), a = p.active();
       const extra = el('div', 'tvh-actions set-extra');
       const mk = (label, fn, cls = 'btn ghost') => { const b = el('button', cls, esc(label)); b.onclick = fn; extra.append(b); };
@@ -1051,10 +1057,7 @@ function initTV() {
     }
   }
 
-  function renderLook() {
-    // The Quest app can show your room behind the menus (index.html); the wall colour applies when that's off.
-    const quest = window.__tunerHeadset === 'quest-app';
-    const clear = html.classList.contains('see-through');
+  function renderPlayback() {
     let resume = true;
     try { resume = localStorage.getItem('tuner.resumeLast') !== '0'; } catch { /* default */ }
     bodyEl.innerHTML = `
@@ -1062,7 +1065,30 @@ function initTV() {
         <h3>When ${WEB ? 'Tuner' : 'the app'} opens</h3>
         <div class="seg" id="resumeSeg"><button data-v="1" class="${resume ? 'active' : ''}">Where you left off</button><button data-v="0" class="${resume ? '' : 'active'}">The guide</button></div>
         <p class="tvh-note">Where you left off starts what you were watching, or the tab you were on.</p>
-      </div>${quest ? `
+      </div>`;
+    for (const b of bodyEl.querySelectorAll('#resumeSeg button')) {
+      b.onclick = () => {
+        try { localStorage.setItem('tuner.resumeLast', b.dataset.v); } catch { /* this visit only */ }
+        renderBody(false);
+        bodyEl.querySelector(`#resumeSeg button[data-v="${b.dataset.v}"]`)?.focus();
+      };
+    }
+    if (canTheater) bodyEl.append($('sgDisplay'));
+    bodyEl.append($('sgPlayback'));
+    // Stream player, proxy and the playback log: for when something won't play, so folded away
+    const adv = el('details', 'set-advanced');
+    adv.open = advOpen;
+    adv.ontoggle = () => { advOpen = adv.open; };
+    adv.append(el('summary', '', 'Advanced'), $('sgProxy'));
+    bodyEl.append(adv);
+  }
+  let advOpen = false;
+
+  function renderLook() {
+    // The Quest app can show your room behind the menus (index.html); the wall colour applies when that's off.
+    const quest = window.__tunerHeadset === 'quest-app';
+    const clear = html.classList.contains('see-through');
+    bodyEl.innerHTML = `${quest ? `
       <div class="set-seethrough">
         <h3>Behind the menus</h3>
         <div class="seg" id="seeThroughSeg"><button data-v="1" class="${clear ? 'active' : ''}">Your room</button><button data-v="0" class="${clear ? '' : 'active'}">Wall colour</button></div>
@@ -1083,13 +1109,6 @@ function initTV() {
           <label class="tvh-wall-axis"><span>Lightness <output id="tvWallLightnessValue"></output></span><input id="tvWallLightness" type="range" min="0" max="100" step="1"></label>
         </div>
       </div>`;
-    for (const b of bodyEl.querySelectorAll('#resumeSeg button')) {
-      b.onclick = () => {
-        try { localStorage.setItem('tuner.resumeLast', b.dataset.v); } catch { /* this visit only */ }
-        renderBody(false);
-        bodyEl.querySelector(`#resumeSeg button[data-v="${b.dataset.v}"]`)?.focus();
-      };
-    }
     for (const b of bodyEl.querySelectorAll('#seeThroughSeg button')) {
       b.onclick = () => {
         const on = b.dataset.v === '1';
@@ -1121,10 +1140,10 @@ function initTV() {
   function renderPlaylists() {
     const p = P(), a = p.active(), src = T().source();
     const n = p.doc.playlists.length;
-    bodyEl.innerHTML = `
+    bodyEl.innerHTML = `${WEB ? '' : `
       <div class="tvh-profile"><span class="avatar">${a ? esc(a.name.trim().charAt(0).toUpperCase()) : '·'}</span>
         <div class="grow"><div class="tvh-pname">${a ? esc(a.name) : WEB ? 'This device only' : 'Not linked to a phone'}</div><div class="tvh-sync"></div></div></div>
-      <div class="tvh-syncbar"><u></u></div>
+      <div class="tvh-syncbar"><u></u></div>`}
       <p class="tvh-note dim tvh-showing"></p>
       <div class="tvh-lists"></div>
       <div class="tvh-actions"></div>`;
@@ -1168,7 +1187,6 @@ function initTV() {
       paintAccount(b, l.url);
     }
     if (!n) lists.innerHTML = `<p class="tvh-note dim">No playlists yet.</p>`;
-    mk(n ? 'Add a playlist' : 'Add your first playlist', () => openSettingsSection('add'), n ? 'btn ghost' : 'btn');
     // Reload stays on the menu like picking a playlist does: it says it is loading, then lands on the fresh channel list.
     if (src?.url) {
       const r = mk('Reload channels', async () => {
@@ -1181,9 +1199,15 @@ function initTV() {
       });
     }
     if (n) mk('Check stream limits', () => { for (const [i, l] of p.doc.playlists.entries()) paintAccount(lists.children[i]?.querySelector('.pl-row'), l.url, true); });
-    if (a) mk('Sync now', () => { P().sync(); paintSync(); });
+    if (!WEB && a) mk('Sync now', () => { P().sync(); paintSync(); });
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
+    if (!actions.children.length) actions.remove();
     paintSync();
+    // Adding one: right here, under the list. The free sources are only offered until there is a playlist.
+    bodyEl.append(el('h3', 'set-add-title', n ? 'Add a playlist' : 'Add your first playlist'));
+    if (!WEB) bodyEl.append(el('p', 'tvh-note', `Typing a link is quicker on your phone: open <b>${esc(host)}</b>, then Settings → Playlists. It shows up here within a minute.`));
+    $('sgQuick').hidden = n > 0;
+    bodyEl.append($('sgAdd'));
   }
 
   // A playlist finished loading from Settings: say so and land on its channels.
@@ -1196,7 +1220,7 @@ function initTV() {
   }
   // Loaded from Add a playlist (a link, Xtream login, file, quick source): the same landing.
   addEventListener('tuner-playlist-loaded', (e) => {
-    if (isOpen.home() && tab === 'phone' && setSec === 'add' && liveAll().length) showLoaded(e.detail?.name || 'playlist');
+    if (isOpen.home() && tab === 'phone' && setSec === 'playlists' && liveAll().length) showLoaded(e.detail?.name || 'playlist');
   });
 
   // Each playlist's account, under its name: streams in use of the limit, and when it expires. Full accounts (a channel
@@ -1220,12 +1244,12 @@ function initTV() {
 
   // Live sync line: what it's doing now, or when it last finished and what it found.
   function paintSync() {
-    const line = bodyEl.querySelector('.tvh-sync'), bar = bodyEl.querySelector('.tvh-syncbar');
-    if (!line) return;
+    const line = bodyEl.querySelector('.tvh-sync'), bar = bodyEl.querySelector('.tvh-syncbar'), showing = bodyEl.querySelector('.tvh-showing');
     const src = T().source();
-    bodyEl.querySelector('.tvh-showing').textContent = src ? `Showing “${src.name}”${src.savedAt ? `, downloaded ${ageText(src.savedAt)}` : ''}` : 'No channel list loaded';
+    if (showing) showing.textContent = src ? `Showing “${src.name}”${src.savedAt ? `, downloaded ${ageText(src.savedAt)}` : ''}` : 'No channel list loaded';
+    if (!line) return;
     const p = P(), a = p.active(), st = p.status;
-    if (!a) { line.textContent = WEB ? 'Not synced. Make a profile under Profiles & sync to share playlists with your other devices.' : 'Link a phone to get your playlists'; bar.classList.remove('on'); return; }
+    if (!a) { line.textContent = WEB ? 'Not synced. Make a profile under Account & sync to share playlists with your other devices.' : 'Link a phone to get your playlists'; bar.classList.remove('on'); return; }
     const busy = st.state === 'syncing' || st.state === 'pending';
     const detail = `${p.doc.playlists.length} playlist${p.doc.playlists.length === 1 ? '' : 's'} · #${a.id.slice(0, 4)} v${a.version}${p.store ? ` · ${p.store === 'durable' ? 'durable' : 'kv'}` : ''}`;
     line.className = `tvh-sync ${st.state === 'offline' || st.state === 'error' ? 'bad' : ''}`;
@@ -1573,7 +1597,7 @@ function initTV() {
     mode('age', 'Age', vodF.age ? `Up to ${ages[ai]?.[1] || ''}` : 'Any', () => {
       vodF.age = ai + 1 < ages.length ? ages[ai + 1][0] : 0;
       if (vodF.age === 0 && ai === -1) vodF.age = ages[0][0];
-      if (vodF.age && !T().vod.hasMeta()) { T().toast('Age ratings need a TMDB key: add one in Settings → Ratings'); }
+      if (vodF.age && !T().vod.hasMeta()) { T().toast('Age ratings need a TMDB key: add one in Settings → Account & sync'); }
       if (vodF.age) fetchAges();
     });
     if (vodF.age) chipsEl.append(el('div', 'tvh-gstatus vod-age', ''));

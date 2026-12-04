@@ -16,7 +16,7 @@
       const quest = /OculusBrowser|Quest|Pico|Wolvic/i.test(navigator.userAgent) || /TunerQuest/.test(navigator.userAgent);
       if (quest) { window.__tunerHeadset = /TunerQuest/.test(navigator.userAgent) ? 'quest-app' : 'headset-browser'; document.documentElement.classList.add('headset'); }
       /* The Quest app draws the page on a see-through surface: the menus float over your room instead of a painted wall.
-         Settings → Background turns it off (tuner.seeThrough = '0') if the headset shows black behind them instead. */
+         Settings → Look turns it off (tuner.seeThrough = '0') if the headset shows black behind them instead. */
       if (/TunerQuest/.test(navigator.userAgent) && localStorage.getItem('tuner.seeThrough') !== '0') document.documentElement.classList.add('see-through');
     } catch (e) { /* no headset extras */ }
     if (!/TunerTV/.test(navigator.userAgent)) {
@@ -90,13 +90,13 @@
       <ul id="savedList" class="saved-list"></ul>
       </div>
     <div class="set-group" id="sgAdd">
-      <h3>Add a playlist link</h3>
+      <h3>Playlist link</h3>
       <div class="row">
         <input id="m3uUrl" type="text" inputmode="url" placeholder="http://server/get.php?username=…&amp;password=…&amp;type=m3u_plus">
         <button id="loadUrl" class="btn">Load</button>
       </div>
 
-      <h3>Xtream Codes</h3>
+      <h3>Or sign in with Xtream Codes</h3>
       <div class="stack">
         <input id="xtServer" type="text" placeholder="http://server:port">
         <div class="row">
@@ -107,32 +107,21 @@
       </div>
 
       <div class="set-group" id="sgFile">
-      <h3>Local file</h3>
+      <h3>Or open a file</h3>
       <div class="row">
         <input id="m3uFile" type="file" accept=".m3u,.m3u8,.txt,audio/x-mpegurl,application/vnd.apple.mpegurl">
       </div>
       </div>
 
-      <h3>Single stream</h3>
-      <div class="row">
-        <input id="directUrl" type="url" placeholder="https://…/stream.m3u8 or .ts / .mp4">
-        <button id="playDirect" class="btn">Play</button>
-      </div>
-
-      <h3>Quick sources</h3>
+      <!-- Shown only while there are no playlists yet (js/tv.js) -->
+      <div id="sgQuick">
+      <h3>Free channels to try</h3>
       <div class="presets" id="presets"></div>
-
-      <h3>Find sources</h3>
-      <div class="row">
-        <button id="findSources" class="btn ghost">Find latest</button>
-        <select id="foundSource" aria-label="Found source" disabled><option value="">No sources found</option></select>
-        <button id="loadFoundSource" class="btn" disabled>Load</button>
       </div>
-      <p id="sourceFinderStatus" class="muted small" aria-live="polite"></p>
       </div>
 
       <div class="set-group" id="sgFilter">
-      <h3>Content filter</h3>
+      <h3>Regions and languages</h3>
       <label class="check"><input id="cfOn" type="checkbox"> Only show these regions and languages</label>
       <label class="field">Live channel groups
         <input id="cfLive" type="text" placeholder="US, USA, United States"></label>
@@ -141,54 +130,62 @@
       <label class="check"><input id="cfUntagged" type="checkbox"> Keep movie &amp; series groups with no language tag</label>
       <p class="muted small">Comma-separated words matched against group names, like “US | News”, “USA: Sports” or “EN - Action”.</p>
 
-      <label class="check"><input id="cfDedupe" type="checkbox" checked> Show each channel once (merge duplicates, keep the best quality)</label>
-      <p class="muted small">The same station often appears in several folders and as HD, FHD, SD and RAW copies. Only the best copy is listed; the others are tried automatically if it won't play. A channel you've starred is always the one kept.</p>
-
       <h3>Local stations</h3>
       <label class="field">Your city or station call signs
         <input id="cfMarket" type="text" placeholder="Austin (default), or KVUE, KXAN, KEYE" autocomplete="off" spellcheck="false"></label>
       <label class="check"><input id="cfLocalOnly" type="checkbox" checked> Hide other cities’ ABC, CBS, NBC, FOX, PBS, CW and similar stations</label>
-      <h3>Movies and Shows on the TV</h3>
+      <p class="muted small">Providers list the local station of every city under one folder (hundreds under “ABC”). With your city here, only yours are kept. Stations that name no city are kept.</p>
+
+      <h3>Duplicates</h3>
+      <label class="check"><input id="cfDedupe" type="checkbox" checked> Show each channel once (merge duplicates, keep the best quality)</label>
+      <p class="muted small">The same station often appears in several folders and as HD, FHD, SD and RAW copies. Only the best copy is listed; the others are tried automatically if it won't play. A channel you've starred is always the one kept.</p>
+
+      <h3>Movies and shows</h3>
       <label class="field">Folders to flatten into one list
         <input id="cfVodPrimary" type="text" placeholder="VOD | EN*, VOD | IMDB TOP 500" autocomplete="off" spellcheck="false"></label>
-      <p class="muted small">The TV shows one list of every title in these folders instead of the provider’s folder tree. A * at the end matches anything after (“VOD | EN*” takes “VOD | EN Action”, “VOD | EN Comedy”…). The rest of each folder name becomes a genre filter, and a folder like “IMDB TOP 500” becomes a collection. Leave empty to use every folder.</p>
-      <p class="muted small">Providers list the local station of every city under one folder (hundreds under “ABC”). With your city here, only yours are kept. Stations that name no city are kept. Channels are tidied once when a playlist loads.</p>
+      <p class="muted small">Movies and Shows list every title in these folders instead of the provider’s folder tree. A * at the end matches anything after (“VOD | EN*” takes “VOD | EN Action”, “VOD | EN Comedy”…). The rest of each folder name becomes a genre filter, and a folder like “IMDB TOP 500” becomes a collection. Leave empty to use every folder.</p>
+      <p class="muted small">Changes apply the next time a playlist loads.</p>
       </div>
 
           </section>
 
     <!-- Playback -->
     <section class="tab-body" data-tab="playback">
-      <div class="set-group" id="sgPlayback">
-      <h3>Display</h3>
+      <!-- Only where the 3D theater can pay off (js/tv.js): headsets and anything with WebXR -->
+      <div class="set-group" id="sgDisplay">
+      <h3>Player</h3>
       <div class="seg" id="displaySeg">
         <button data-display="auto">Auto</button>
         <button data-display="flat">Flat player</button>
         <button data-display="theater">3D theater</button>
       </div>
       <p id="displayNote" class="muted small"></p>
-      <div class="muted small">Movies &amp; shows play in</div>
+      </div>
+
+      <div class="set-group" id="sgPlayback">
+      <h3>Movies &amp; shows play in</h3>
       <div class="seg" id="vodSeg">
         <button data-vod="builtin">This app</button>
         <button data-vod="slow">Ask if slow</button>
         <button data-vod="external">Player app</button>
       </div>
       <p class="muted small">A player app (IINA, VLC, Infuse) connects to your provider directly, without the proxy, so big 4K files that stall here usually play smoothly.</p>
-      <div class="muted small">HLS player</div>
-      <div class="seg" id="hlsSeg">
-        <button data-hls="auto" title="Safari’s player on iPhone/iPad (works with AirPlay), hls.js elsewhere">Auto</button>
-        <button data-hls="hlsjs">hls.js</button>
-        <button data-hls="native">Safari / system</button>
-      </div>
-      <div class="muted small">Buffer (slow connections: go larger)</div>
+      <h3>Buffer</h3>
       <div class="seg" id="bufferSeg">
         <button data-buffer="normal">Normal</button>
         <button data-buffer="large">Large</button>
         <button data-buffer="max">Max</button>
       </div>
+      <p class="muted small">On a slow or patchy connection, go larger.</p>
       </div>
 
       <div class="set-group" id="sgProxy">
+      <h3>Stream player</h3>
+      <div class="seg" id="hlsSeg">
+        <button data-hls="auto" title="Safari’s player on iPhone/iPad (works with AirPlay), hls.js elsewhere">Auto</button>
+        <button data-hls="hlsjs">hls.js</button>
+        <button data-hls="native">Safari / system</button>
+      </div>
       <h3>Proxy</h3>
       <div class="seg" id="proxySeg">
         <button data-proxy="auto">Auto</button>
@@ -209,31 +206,21 @@
       </div>
 
       <div class="set-group" id="sgRatings">
-      <h3>Ratings</h3>
-      <p class="muted small">Rotten Tomatoes, IMDb and Metacritic scores in the gallery come from OMDb. Get a free key at
-        <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com</a> (1,000 lookups a day); it syncs with your profile.</p>
+      <h3>Ratings and recommendations</h3>
+      <p class="muted small">Rotten Tomatoes, IMDb and Metacritic scores come from OMDb. Get a free key at
+        <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com</a> (1,000 lookups a day).</p>
       <div class="row">
         <input id="omdbKey" type="text" placeholder="OMDb API key" autocomplete="off" spellcheck="false">
         <button id="omdbSave" class="btn ghost">Save</button>
       </div>
       <p id="omdbStatus" class="muted small"></p>
-      <p class="muted small">“More like this” on preview pages uses TMDB’s recommendations, kept to titles your provider has.
-        Get a free API key at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org</a>.</p>
+      <p class="muted small">Age ratings, popularity and “More like this” come from TMDB, kept to titles your provider has.
+        Get a free API key at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org</a>. Both keys sync with your profile.</p>
       <div class="row">
         <input id="tmdbKey" type="text" placeholder="TMDB API key or read access token" autocomplete="off" spellcheck="false">
         <button id="tmdbSave" class="btn ghost">Save</button>
       </div>
       <p id="tmdbStatus" class="muted small"></p>
-      </div>
-
-      <div class="set-group" id="sgWall">
-      <h3>TV background</h3>
-      <p class="muted small">Match the TV's backdrop to your wall. The screen shows colours cooler than they look to the eye, so pick warmer than the wall seems. It reaches the TV within a minute.</p>
-      <div class="row swatches" id="tvWallSwatches"></div>
-      <div class="row">
-        <input id="tvWall" type="color" value="#ebdfb8" aria-label="TV background colour">
-        <button id="tvWallReset" class="btn ghost">Default</button>
-      </div>
       </div>
 
           </section>
