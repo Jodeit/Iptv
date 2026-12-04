@@ -157,6 +157,27 @@ final class TunerUITests: XCTestCase {
         press(.right, "next-card", wait: 1)          // expect: the card beside it
     }
 
+    // Opens the Scoreboard chip from the tab bar and lists every tile (game, and channel or "Not on your channels")
+    func testScoreboardList() {
+        if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) } // opened on a channel
+        // Up until the tab bar has focus, wherever the app opened
+        let tabs = ["“Search”", "“Live”", "“Movies”", "“Shows”", "“Channels”", "“Settings”"]
+        for _ in 0..<8 where !tabs.contains(where: { focused().contains($0) }) { remote.press(.up); sleep(1) }
+        for _ in 0..<6 { remote.press(.left) }
+        remote.press(.right); sleep(3)               // Live
+        remote.press(.down); sleep(2)                // the selected chip
+        for _ in 0..<4 { remote.press(.left) }       // first chip: Scoreboard
+        sleep(5)
+        note("board")
+        for b in app.buttons.allElementsBoundByIndex where !b.label.isEmpty {
+            print("TUNER: button \(b.label)")
+        }
+        // A tile with no channel: selecting it should do nothing
+        press(.down, "into-board", wait: 2)
+        press(.right, "tile", wait: 2)
+        press(.select, "select-tile", wait: 4)       // expect: still on the board, nothing playing
+    }
+
     // Reads every Scoreboard tile's label (game and channel) by walking the league rail
     func testScoreboardTiles() {
         if focused().contains("w 1920 h 1080") { remote.press(.menu); sleep(2) }
