@@ -204,6 +204,7 @@ struct PlayerView: View {
         switch item {
         case .live(let list, let i):
             let ch = list[i]
+            Store.lastChannel = ch.id
             if app.programmes(ch).isEmpty { app.epg.want(ch, client: app.client) }
             vlc.play(ch.sources)
         case .vod(let v, let at):
