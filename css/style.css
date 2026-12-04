@@ -1913,3 +1913,12 @@ html.theme-dark .tvc-eps .tvd-ep.now { background: rgba(241,194,107,.14); border
 html.tv:not(.tv-web) input[data-tv-ro]:focus { outline: 3px solid #fff; outline-offset: 2px; }
 html.tv:not(.tv-web) input[data-tv-ro]:read-only:focus { caret-color: transparent; }
 html.tv:not(.tv-web) input[data-tv-ro]:not(:read-only):focus { outline-color: var(--gold, #f1c26b); }
+
+/* TV tab bar: a compact pill of icons in the middle; only the open (or focused) tab shows its name */
+html.tv:not(.tv-web) .tvh-tabs { width: fit-content; max-width: 100%; justify-self: center; align-self: center; margin-left: auto; margin-right: auto; gap: 4px; padding: 4px; }
+html.tv:not(.tv-web) .tvh-tab { display: inline-flex; align-items: center; gap: 8px; padding: 7px 13px; font-size: 16px; white-space: nowrap; }
+html.tv:not(.tv-web) .tvh-tab .ti { display: inline-flex; }
+html.tv:not(.tv-web) .tvh-tab .ti svg { width: 21px; height: 21px; }
+html.tv:not(.tv-web) .tvh-tab .tl { display: none; }
+html.tv:not(.tv-web) .tvh-tab.on .tl, html.tv:not(.tv-web) .tvh-tab:focus .tl { display: inline; }
+html.tv:not(.tv-web) .tvh-version { margin: 0 6px 0 10px; font-size: 13px; }

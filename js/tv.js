@@ -704,9 +704,12 @@ function initTV() {
       if (!airplayHooked) { airplayHooked = true; ap.onChange((st) => { if (airplayIcon) ap.paint(airplayIcon, st); onCastState(); }); ap.onRemote(paintCastBar); onCastState(); }
       tabsEl.append(c);
     }
+    // On the TV the tabs are a small pill of icons, with the name showing on the open one only (like mtivi's menu)
+    const TAB_ICON = { dash: HOME_ICON, live: ICONS.live, sports: ICONS.sports, movie: ICONS.movie, series: ICONS.series, phone: ICONS.gear };
     for (const [k, label] of defs) {
-      const b = el('button', 'tvh-tab', esc(label));
+      const b = el('button', 'tvh-tab', WEB ? esc(label) : `<span class="ti">${TAB_ICON[k] || ''}</span><span class="tl">${esc(label)}</span>`);
       b.dataset.tab = k;
+      if (!WEB) b.setAttribute('aria-label', label);
       b.onclick = () => {
         goTab(k, k === 'live' && !liveTabFocusedFromElsewhere);
         liveTabFocusedFromElsewhere = false;
@@ -864,7 +867,8 @@ function initTV() {
       chipsEl.append(el('div', 'tvh-gstatus', esc(guideStatus()))); // on top, where it is seen while the guide loads
       sortChip();
       sports.wantAll();
-      if (scoreData.length) add(SCORES, '🏟 Scoreboard', scoreData.length, genre, (k) => { genre = k; });
+      // No Scoreboard here: the Sports tab is the place for games
+      if (genre === SCORES) genre = '';
       add('', 'Everything', nowData.length, genre, (k) => { genre = k; });
       for (const g of GENRES) if (counts.get(g)) add(g, g, counts.get(g), genre, (k) => { genre = k; });
       return;
@@ -1147,6 +1151,7 @@ function initTV() {
   // ---------- Home: one screen of tiles ----------
   // Live TV (with a wall of your channels' logos), Movies, Shows, what's on your favourites, a live score, Favorites,
   // Continue watching, Search, Playlists and Settings. Each tile opens its place; the clock and date sit by the logo.
+  const HOME_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>';
   const ICONS = {
     live: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M8 3l4 3 4-3"/></svg>',
     movie: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
