@@ -2070,3 +2070,8 @@ html.tv-web.web-idle .web-menu, html.tv-web.web-idle #flatStage .web-fs { opacit
 /* Captions: big, plain and on a dark box, readable across a room */
 video::cue { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 1em; line-height: 1.3; color: #fff; background: rgba(0,0,0,.78); }
 html.tv:not(.tv-web) video::cue { font-size: 1.15em; }
+/* Sports with the mini player in a bottom corner: the columns keep the full height (each scrolls on its own); only
+   the column under the picture leaves room at its foot so its last lines can scroll clear of it */
+html.mini-player.mini-br .tvh-body.sports, html.mini-player.mini-bl .tvh-body.sports { padding-bottom: 14px; }
+html.mini-player.mini-br .tvh-body.sports .sp-detail { padding-bottom: calc(var(--mini-w) * 9 / 16 + var(--mini-bar) + 24px); }
+html.mini-player.mini-bl .tvh-body.sports .sp-rail { padding-bottom: calc(var(--mini-w) * 9 / 16 + var(--mini-bar) + 24px); }
