@@ -2067,3 +2067,6 @@ html.tv-web #flatStage .web-fs:hover { background: rgba(40,40,44,.9); }
 @media (hover: none) { html.tv-web #flatStage .web-fs { display: none; } } /* phones: the system player has its own */
 html.tv-web.web-idle, html.tv-web.web-idle * { cursor: none !important; }
 html.tv-web.web-idle .web-menu, html.tv-web.web-idle #flatStage .web-fs { opacity: 0 !important; pointer-events: none; transition: opacity .3s ease; }
+/* Captions: big, plain and on a dark box, readable across a room */
+video::cue { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 1em; line-height: 1.3; color: #fff; background: rgba(0,0,0,.78); }
+html.tv:not(.tv-web) video::cue { font-size: 1.15em; }

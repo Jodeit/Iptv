@@ -2719,6 +2719,8 @@ function initTV() {
     clearInterval(controlsTick);
     controlsTick = setInterval(paintControlsBar, 500);
   }
+  // Caption tracks often turn up a few seconds into a live channel: the Captions button follows
+  (function hookTracks() { if (!T()?.onTracks) return setTimeout(hookTracks, 500); T().onTracks(() => { if (screen() === 'controls' && !controlsMenu) paintControls(); }); })();
   function closeControls() {
     clearInterval(controlsTick);
     controls.classList.add('hidden');

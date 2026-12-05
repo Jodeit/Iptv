@@ -303,6 +303,45 @@ function resumePoint(ch) {
   return p && p.t > 30 && p.t < p.d - 60 ? p.t : 0;
 }
 
+// Shows one caption track: 'off', 'h<i>' (hls.js subtitle track) or 'n<i>' (a text track on the video, e.g. CEA-608)
+function applyText(key) {
+  const hls = player.hls;
+
+  [...video.textTracks].forEach((t) => { if (t.kind === 'captions' || t.kind === 'subtitles') t.mode = 'disabled'; });
+  if (key === 'off') { if (hls?.subtitleTracks?.length) hls.subtitleTrack = -1; return; }
+  const i = +key.slice(1);
+  if (key[0] === 'h' && hls) { hls.subtitleDisplay = true; hls.subtitleTrack = i; }
+  else if (video.textTracks[i]) video.textTracks[i].mode = 'showing';
+}
+
+// Captions on: when a stream's caption tracks turn up (live CEA-608 arrives a few seconds in), switch one on by itself
+const trackListeners = new Set();
+let captionsTimer = 0;
+function tracksChanged() {
+  clearTimeout(captionsTimer);
+  captionsTimer = setTimeout(() => {
+    const pref = store.get('captions', { on: false });
+    if (pref.on) {
+      const hls = player.hls, h = hls?.subtitleTracks || [];
+      const anyOn = (hls && hls.subtitleTrack >= 0) || [...video.textTracks].some((t) => (t.kind === 'captions' || t.kind === 'subtitles') && t.mode === 'showing');
+      if (!anyOn) {
+        const want = (l) => !pref.lang || !l || String(l).toLowerCase().startsWith(String(pref.lang).toLowerCase().slice(0, 2));
+        let k = h.findIndex((t) => want(t.lang)), key = '';
+        if (k >= 0) key = `h${k}`;
+        else if (h.length) key = 'h0';
+        else {
+          const nat = [...video.textTracks];
+          k = nat.findIndex((t) => t.kind === 'captions' && want(t.language));
+          if (k < 0) k = nat.findIndex((t) => t.kind === 'captions' || t.kind === 'subtitles');
+          if (k >= 0) key = `n${k}`;
+        }
+        if (key) applyText(key);
+      }
+    }
+    for (const f of trackListeners) { try { f(); } catch { /* a listener's problem */ } }
+  }, 250);
+}
+
 // ---------- Gallery (movies & series) ----------
 const ratingListeners = new Set(); // the TV's poster tiles ask to hear about new ratings too
 const ratings = new Ratings({
@@ -605,6 +644,10 @@ const player = new StreamPlayer(video, {
     else if (state.current) offerExternal(state.current, e);
   },
 });
+// Caption tracks turning up (see tracksChanged)
+video.textTracks.addEventListener?.('addtrack', tracksChanged);
+video.addEventListener('loadedmetadata', tracksChanged);
+setInterval(() => { if (player.hls?.subtitleTracks?.length && !player.hls._tunerSeen) { player.hls._tunerSeen = true; tracksChanged(); } }, 2000);
 
 // ---------- Helpers ----------
 let toastTimer;
@@ -2582,13 +2625,13 @@ window.o3xr = {
       else if (video.audioTracks) [...video.audioTracks].forEach((t, k) => { t.enabled = k === i; });
     },
     setText: (key) => { // 'off', 'h<i>' (hls.js subtitle track) or 'n<i>' (a text track on the video, e.g. CEA-608 captions)
-      const hls = player.hls;
-      [...video.textTracks].forEach((t) => { if (t.kind === 'captions' || t.kind === 'subtitles') t.mode = 'disabled'; });
-      if (key === 'off') { if (hls?.subtitleTracks?.length) hls.subtitleTrack = -1; return; }
-      const i = +key.slice(1);
-      if (key[0] === 'h' && hls) { hls.subtitleDisplay = true; hls.subtitleTrack = i; }
-      else if (video.textTracks[i]) video.textTracks[i].mode = 'showing';
+      // Remembered: captions stay on (in the same language where there's a choice) for the next channel or film too
+      const t = key === 'off' ? null : key[0] === 'h' ? player.hls?.subtitleTracks?.[+key.slice(1)] : video.textTracks[+key.slice(1)];
+      store.set('captions', t ? { on: true, lang: t.lang || t.language || '' } : { on: false });
+      applyText(key);
     },
+    // The Captions choice was changed elsewhere (or tracks just appeared): what's listed now, for repainting the bar
+    onTracks: (f) => trackListeners.add(f),
     // An Xtream playlist's account: { status, expires, active, max } (streams in use and the limit). Reading it doesn't
     // count as a stream. null for playlists that aren't Xtream accounts; throws if the panel has no account API. Kept 15 s
     // so opening the list repeatedly doesn't hammer the panels.
