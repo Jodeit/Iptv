@@ -27,7 +27,8 @@ export class XtreamLibrary {
   }
 
   // Account + categories. Throws if this panel has no usable API (caller falls back to M3U).
-  async init() {
+  // prefetchLive: also start downloading every live channel now (the slow request), for a following live(null).
+  async init({ prefetchLive = false } = {}) {
     const info = await this.fetchJson(this.api(''));
     if (!info?.user_info) throw new Error('no player_api');
     if (info.user_info.auth === 0) throw new Error('The Xtream server refused the login. Check the username and password.');
@@ -37,6 +38,10 @@ export class XtreamLibrary {
     const proto = si.server_protocol === 'https' ? 'https' : 'http';
     const port = proto === 'https' ? si.https_port : si.port;
     this.streamBase = si.url ? `${proto}://${si.url}${port && !['80', '443'].includes(String(port)) ? `:${port}` : ''}` : this.xt.server;
+    if (prefetchLive) {
+      this.liveAll = this.fetchJson(this.api('get_live_streams'));
+      this.liveAll.catch(() => {}); // a failure surfaces in live()
+    }
     const [live, movie, series] = await Promise.all([
       this.fetchJson(this.api('get_live_categories')).catch(() => []),
       this.fetchJson(this.api('get_vod_categories')).catch(() => []),
@@ -55,7 +60,9 @@ export class XtreamLibrary {
   async live(catIds, onProgress) {
     let rows = [];
     if (!catIds) {
-      rows = await this.fetchJson(this.api('get_live_streams'), onProgress);
+      const pre = this.liveAll;
+      this.liveAll = null;
+      rows = await (pre || this.fetchJson(this.api('get_live_streams'), onProgress));
       this.liveLoaded = 'all';
     } else {
       const ids = [...catIds];

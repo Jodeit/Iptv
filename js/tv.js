@@ -1743,7 +1743,7 @@ function initTV() {
         if (b.disabled) return;
         b.disabled = true; b.querySelector('small')?.remove(); b.append(el('small', '', 'Loading…'));
         trace.note('picked in Settings', { name: l.name });
-        await O().loadPlaylist(l.url, l.name, { fresh: true });
+        await O().loadPlaylist(l.url, l.name, { fresh: false, revalidate: true }); // saved copy at once, updated behind it
         const n = liveAll().length;
         trace.note('Settings shows the result', { name: l.name, live: n, showing: T().source()?.name || null, stillOnPlaylists: isOpen.home() && tab === 'phone' && setSec === 'playlists' });
         if (n) showLoaded(l.name);
