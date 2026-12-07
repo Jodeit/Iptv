@@ -3669,7 +3669,9 @@ function initTV() {
     new MutationObserver(() => { if (!tabsEl.contains(x)) tabsEl.append(x); }).observe(tabsEl, { childList: true });
     // Tap the picture for the controls (pause, seek, audio, captions, episodes, guide). In Quest Browser the trigger on
     // live TV opens the guide instead (the picture shrinks into its corner), and on a film the controls.
-    $('flatStage')?.addEventListener('click', () => {
+    // (on the document: the picture's element is replaced when a new stream starts, which dropped a listener on it)
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest?.('#flatStage') || e.target.closest('.web-fs')) return;
       if (miniOn() && (screen() === 'home' || screen() === 'detail')) miniFull();
       else if (screen() === 'home' && guideOn() && tab === 'live' && O().state.current) closeHome();
       else if (QB && screen() === 'player' && O().state.current && !isVod()) openHome();
@@ -3678,8 +3680,8 @@ function initTV() {
     controls.addEventListener('click', (e) => { if (e.target === controls) goBack(); }); // tap outside the bar
     // Swipe up or down on the picture (or scroll over it) for the channel list; again to move through it
     let swipeY = null;
-    $('flatStage')?.addEventListener('touchstart', (e) => { swipeY = screen() === 'player' ? e.touches[0].clientY : null; }, { passive: true });
-    $('flatStage')?.addEventListener('touchend', (e) => {
+    document.addEventListener('touchstart', (e) => { if (!e.target.closest?.('#flatStage')) return; swipeY = screen() === 'player' ? e.touches[0].clientY : null; }, { passive: true });
+    document.addEventListener('touchend', (e) => { if (!e.target.closest?.('#flatStage')) return;
       if (swipeY == null) return;
       const dy = e.changedTouches[0].clientY - swipeY;
       swipeY = null;
@@ -3688,7 +3690,7 @@ function initTV() {
       if (zapOpen()) zapMove(d); else openZap(d);
     }, { passive: true });
     let wheelAt = 0;
-    if (!QB) $('flatStage')?.addEventListener('wheel', (e) => {
+    if (!QB) document.addEventListener('wheel', (e) => { if (!e.target.closest?.('#flatStage')) return;
       if (screen() !== 'player' || isVod() || Math.abs(e.deltaY) < 4) return;
       e.preventDefault();
       if (Date.now() - wheelAt < 160) return;
