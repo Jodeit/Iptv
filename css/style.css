@@ -2127,3 +2127,7 @@ html.theme-dark .tvd-person .ph { background: rgba(255,255,255,.08); }
 html.theme-dark .tvd-person .ph em { color: var(--ink-2); }
 html.theme-dark .tvd-like .pc { background: linear-gradient(160deg, #2a2a2e, #161618); }
 html.theme-dark .tvd-like:focus .pc { border-color: #fff; box-shadow: 0 0 0 3px var(--gold); }
+.tvh-lists .pl-row .pl-health { flex-basis: 100%; order: 4; font-size: .78em; opacity: .9; }
+.tvh-lists .pl-row .pl-health.ok { color: #4caf5f; }
+.tvh-lists .pl-row .pl-health.bad { color: #e0604f; opacity: 1; font-weight: 600; }
+.tvh-lists .pl-row .pl-health.dim { opacity: .6; }

@@ -1860,6 +1860,7 @@ function initTV() {
       item.append(b, x);
       lists.append(item);
       paintAccount(b, l.url);
+      paintHealth(b, l);
     }
     if (!n) lists.innerHTML = `<p class="tvh-note dim">No playlists yet.</p>`;
     // Reload stays on the menu like picking a playlist does: it says it is loading, then lands on the fresh channel list.
@@ -1873,7 +1874,25 @@ function initTV() {
         else if (isOpen.home() && tab === 'phone' && setSec === 'playlists') renderBody(false);
       });
     }
-    if (n) mk('Check stream limits', () => { for (const [i, l] of p.doc.playlists.entries()) paintAccount(lists.children[i]?.querySelector('.pl-row'), l.url, true); });
+    // Test: each playlist in turn opens one well-known channel (ESPN first) for a moment, so green means it streams.
+    if (n && T()?.testPlaylist) {
+      const t = mk('Test playlists', async () => {
+        if (t.disabled) return;
+        t.disabled = true; t.textContent = 'Testing…';
+        const rows = () => [...bodyEl.querySelectorAll('.tvh-lists .pl-row')];
+        for (const [i, l] of p.doc.playlists.entries()) {
+          if (!t.isConnected) break; // left the screen: stop testing
+          paintAccount(rows()[i], l.url, true);
+          setHealth(rows()[i], 'Testing a channel…', 'dim');
+          let res;
+          try { res = await T().testPlaylist(l.url); } catch (err) { res = { skipped: err.message }; }
+          healthSaved[hKey(l)] = { at: Date.now(), ...healthLine(res) };
+          try { localStorage.setItem('tuner.health', JSON.stringify(healthSaved)); } catch { /* full */ }
+          paintHealth(rows()[i], l);
+        }
+        t.disabled = false; t.textContent = 'Test playlists';
+      });
+    }
     if (!WEB && a) mk('Sync now', () => { P().sync(); paintSync(); });
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
     if (!actions.children.length) actions.remove();
@@ -1941,7 +1960,8 @@ function initTV() {
   });
 
   // Each playlist's account, under its name: streams in use of the limit, and when it expires. Full accounts (a channel
-  // would be refused) and expired or disabled ones are flagged. Reading it doesn't use a stream.
+  // would be refused) and expired or disabled ones are flagged. Reading it doesn't use a stream, and a free stream
+  // doesn't mean one will play (see Test playlists), so it is never shown in green.
   async function paintAccount(row, url, fresh = false) {
     if (!row || !T()?.account) return;
     let line = row.querySelector('.pl-acct');
@@ -1956,7 +1976,33 @@ function initTV() {
     const streams = a.max != null ? `${a.active ?? '?'} of ${a.max} stream${a.max === 1 ? '' : 's'} in use` : `${a.active ?? '?'} stream${a.active === 1 ? '' : 's'} in use`;
     const exp = a.expires ? (days <= 0 ? 'expired' : `expires in ${days} d`) : '';
     set([active && `Account ${active}`, streams + (full ? ' (full)' : ''), exp].filter(Boolean).join(' · '),
-      active || full || (days != null && days <= 0) ? 'bad' : days != null && days <= 7 ? 'warn' : 'ok');
+      active || full || (days != null && days <= 0) ? 'bad' : days != null && days <= 7 ? 'warn' : ''); // green is kept for a test that played
+  }
+
+  // The last playlist test, under the account line: "▶ ESPN plays (1.2 s) · 5 min ago" or "✗ ESPN refused (HTTP 401)".
+  const healthSaved = (() => { try { return JSON.parse(localStorage.getItem('tuner.health')) || {}; } catch { return {}; } })();
+  const hKey = (l) => l.key || l.url;
+  function setHealth(row, text, cls = '') {
+    if (!row) return;
+    let line = row.querySelector('.pl-health');
+    if (!line) { line = el('small', 'pl-health'); row.append(line); }
+    line.className = `pl-health ${cls}`;
+    line.textContent = text;
+  }
+  function paintHealth(row, l) {
+    const h = healthSaved[hKey(l)];
+    if (h) setHealth(row, `${h.text} · tested ${ageText(h.at)}`, h.cls);
+  }
+  function healthLine(res) {
+    if (res?.skipped) return { text: `✗ Not tested: ${res.skipped}`, cls: /not downloaded/.test(res.skipped) ? 'dim' : 'bad' };
+    if (res?.results?.[0]?.playing) return { text: `▶ ${res.results[0].channel} is playing now`, cls: 'ok' };
+    const rs = res?.results || [];
+    if (!rs.length) return { text: 'No channel to test', cls: 'dim' };
+    const ok = rs.find((r) => r.ok);
+    if (ok) return { text: `▶ ${ok.channel} plays (${(ok.ms / 1000).toFixed(1)} s${ok.via === 'proxy' ? ' via proxy' : ''})`, cls: 'ok' };
+    const refused = rs.every((r) => r.status === 401 || r.status === 403);
+    const why = [...new Set(rs.map((r) => r.why))].join(', ');
+    return { text: `✗ ${rs.map((r) => r.channel).join(' and ')} ${refused ? 'refused' : 'didn’t play'} (${why})`, cls: 'bad' };
   }
 
   // Live sync line: what it's doing now, or when it last finished and what it found.

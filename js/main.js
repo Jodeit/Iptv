@@ -7,8 +7,9 @@ import { Cast } from './cast.js';
 import { parseM3U, fetchPlaylist, xtreamUrl, parseXtream, maskUrl, playlistKey, xtreamAccount, xtreamAlternates, readBody } from './m3u.js';
 import { XtreamLibrary } from './xtream.js';
 import { cacheGet, cachePut, cacheDelete } from './cache.js';
+import { bellwethers, probeChannel } from './health.js';
 import { FILTER_DEFAULTS, makeFilter, kindOf } from './filter.js';
-import { annotate, localFilter, dedupe, DEFAULT_MARKET } from './normalize.js';
+import { annotate, localFilter, dedupe, DEFAULT_MARKET, cleanName } from './normalize.js';
 import { VERSION } from './version.js';
 import { Account } from './account.js';
 import { Profiles, emptyDoc, canSync, capMeta, mergeProgress, metaRecordFresh, metaPopularityFresh } from './profiles.js';
@@ -873,6 +874,42 @@ async function explainRefusal(report, info) {
   toast(msg, true);
 }
 
+// ---------- Playlist health ----------
+let healthQueue = Promise.resolve();
+async function testPlaylist(url) {
+  const xt = parseXtream(url);
+  const out = { results: [] };
+  if (xt) {
+    secrets.add(xt.password);
+    try {
+      const a = out.account = await xtreamAccount(xt, proxyPlan(xt.server) === 'direct' ? undefined : proxied);
+      if (!/^active$/i.test(a.status)) return { ...out, skipped: `account ${a.status}` };
+      if (a.expires && a.expires < Date.now()) return { ...out, skipped: 'account expired' };
+    } catch (err) {
+      if (/HTTP 40[13]/.test(err.message)) return { ...out, skipped: `login refused (${err.message})` };
+    }
+  }
+  // What is playing from this playlist right now is the best test there is, and testing beside it would use a second stream.
+  const showing = state.source?.url && playlistKey(state.source.url) === playlistKey(url);
+  if (showing && state.current && kindOf(state.current) === 'live' && !video.paused && video.readyState >= 2) {
+    return { ...out, results: [{ channel: state.current.name, ok: true, playing: true, ms: 0 }] };
+  }
+  if (xt && out.account?.max != null && out.account.active >= out.account.max) return { ...out, skipped: 'every stream in use' };
+  const channels = showing && state.channels.length ? state.channels : (await cacheGet(playlistKey(url)).catch(() => null))?.channels;
+  if (!channels?.length) return { ...out, skipped: 'not downloaded yet' };
+  const picks = bellwethers(channels, 2);
+  for (const ch of picks) {
+    const r = await probeChannel(streamCandidates(ch, url, { dupes: false }), { timeout: 7000 });
+    out.results.push({ channel: cleanName(ch.name, ch.group), ...r });
+    if (r.ok || r.why === 'timeout') break; // a stalled provider would only stall again
+  }
+  logEvent('health', `${out.results.some((r) => r.ok) ? '✓' : '✗'} ${hostOf(xt?.server || url)}`, {
+    tried: out.results.map((r) => `${r.channel}: ${r.ok ? 'plays' : r.why} (${r.via}, ${r.ms} ms)`),
+    connections: out.account ? `${out.account.active ?? '?'} of ${out.account.max ?? '?'}` : null,
+  }, { dedupe: false });
+  return out;
+}
+
 // ---------- CORS proxy ----------
 // server.js (same origin) or a remote proxy (server.js elsewhere, proxy/worker.js on
 // Cloudflare) exposes <base>?url=…. When one is reachable, sources the
@@ -919,16 +956,16 @@ function markBlocked(url) {
 // need to guess at an HLS version of the film first.
 const canRemux = (url) => /\.mkv(\?|$)/i.test(url) && !!(window.ManagedMediaSource || window.MediaSource);
 
-function streamCandidates(ch) {
+function streamCandidates(ch, sourceUrl = state.source?.url, { dupes = true } = {}) {
   // HLS first: it's what Xtream web players use, works with hls.js everywhere, and uses
   // short requests instead of one long TS connection that counts against account limits.
-  const xt = state.source?.url && parseXtream(state.source.url);
+  const xt = sourceUrl && parseXtream(sourceUrl);
   const kind = kindOf(ch);
   // Movies/episodes: some panels also serve an HLS version, which every browser can play.
   const own = ch.alts || (xt && kind === 'live' ? xtreamAlternates(ch.url, xt)
     : xt && (kind === 'movie' || kind === 'episode') && !canRemux(ch.url) ? [ch.url.replace(/\.\w+$/, '.m3u8')].filter((u) => u !== ch.url) : []);
   // Copies of the same station that were merged into this one (other folders, other qualities): last resorts.
-  const dupeUrls = (ch.dupes || []).map((d) => d.url).filter((u) => u !== ch.url);
+  const dupeUrls = dupes ? (ch.dupes || []).map((d) => d.url).filter((u) => u !== ch.url) : [];
   const urls = [...[ch.url, ...own].sort((a, b) => isHls(b) - isHls(a)), ...dupeUrls];
   const direct = urls.filter((u) => !isMixed(u)).map((u) => ({ src: u, hint: u }));
   const via = urls.map((u) => ({ src: proxied(u), hint: u, label: 'proxy' }));
@@ -2772,6 +2809,10 @@ window.o3xr = {
       p.catch(() => accountCache.delete(url));
       return p;
     },
+    // Does this playlist really stream? Opens ESPN (else the most watched network it has) the way the player would and
+    // closes it as soon as video arrives. One test at a time, so one-stream accounts are never asked for two.
+    // Resolves { account?, results: [{ channel, ok, status, why, ms, via }], skipped? }.
+    testPlaylist: (url) => (healthQueue = healthQueue.catch(() => {}).then(() => testPlaylist(url))),
     // Rotten Tomatoes score and poster for a film title (undefined while it is being looked up)
     rating: (title) => ratings.get({ name: title, kind: 'movie' }),
     onRating: (f) => ratingListeners.add(f),
