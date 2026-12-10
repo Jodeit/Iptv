@@ -97,7 +97,7 @@ function initTV() {
   const FAV = '\u0000fav';
   let searchQuery = '', searchSubmitted = false, searchPending = [], searchErrors = [], searchProgress = '';
   let searchResults = [], searchRestoreI = null, searchRun = 0, searchCatalogSig = '';
-  let searchPools = new Map(), searchLoads = new Map(), searchRowsEl = null, searchInputTimer = 0;
+  let searchPools = new Map(), searchLoads = new Map(), searchRowsEl = null, searchInputTimer = 0, searchAutoTimer = 0;
   const emptySearchPool = [];
   let searchIndex = null, searchIndexSignature = '', searchIndexMoviePool = null, searchIndexSeriesPool = null;
   let searchIndexMovieCategories = '', searchIndexSeriesCategories = '';
@@ -1124,6 +1124,7 @@ function initTV() {
     shown = 0;
     if (searchRowsEl) searchRowsEl.replaceChildren();
 
+    drawTypeahead(query);
     if (!query) {
       const groups = searchSuggestions();
       status.textContent = groups.length ? 'Popular right now. Type to search all your channels, movies and shows.'
@@ -1138,9 +1139,7 @@ function initTV() {
         shown = i;
       }
       return;
-    } else if (!searchSubmitted) {
-      status.textContent = `Press Search or Enter to search your full library · ${searchResults.length.toLocaleString()} quick matches so far`;
-    } else if (searchPending.length) {
+    } else if (!searchSubmitted || searchPending.length) {
       status.textContent = `${searchProgress || 'Searching your library'} · ${searchResults.length.toLocaleString()} matches so far`;
     } else {
       status.textContent = `${searchResults.length.toLocaleString()} result${searchResults.length === 1 ? '' : 's'}${searchErrors.length ? ` · ${searchErrors.join(' · ')}` : ''}`;
@@ -1152,6 +1151,55 @@ function initTV() {
         searchRowsEl.append(el('p', 'tvh-empty tvh-search-empty', `No matches for “${esc(query)}”.`));
       }
     }
+  }
+
+  // Typeahead: the best-matching titles by kind (a few channels, films and shows) right under the box, so a couple of
+  // letters and ▼ OK is enough. Each one plays or opens straight away; the full results stay below.
+  const SUGG_KINDS = [['live', 'Channels', 4], ['movie', 'Movies', 3], ['series', 'Shows', 3]];
+  function markMatch(title, query) {
+    const words = normalizeSearchText(query).split(' ').filter(Boolean);
+    if (!words.length) return esc(title);
+    // Bold the start of each title word that a typed word begins (accents and case aside)
+    return title.split(/(\s+)/).map((w) => {
+      const n = normalizeSearchText(w);
+      const hit = n && words.map((q) => (n.startsWith(q) ? q.length : 0)).reduce((a, b) => Math.max(a, b), 0);
+      return hit && hit <= w.length ? `<b>${esc(w.slice(0, hit))}</b>${esc(w.slice(hit))}` : esc(w);
+    }).join('');
+  }
+  function drawTypeahead(query) {
+    const box = bodyEl.querySelector('.tvh-typeahead');
+    if (!box) return;
+    const keep = box.contains(document.activeElement) ? document.activeElement.dataset.i : null;
+    box.replaceChildren();
+    if (!normalizeSearchText(query)) { box.hidden = true; return; }
+    const picked = { live: [], movie: [], series: [] }, seen = new Set();
+    searchResults.forEach((it, i) => {
+      const k = kindOf(it), want = SUGG_KINDS.find(([kk]) => kk === k);
+      if (!want || picked[k].length >= want[2]) return;
+      const pt = k === 'live' ? null : T().vod.title(it);
+      const title = k === 'live' ? (it.clean || cleanName(it.name)) : (pt.title || it.name);
+      const year = it.year || pt?.year || '';
+      const key = `${k}|${k === 'live' ? (it.net || networkKey(title)) : normalizeSearchText(title) + year}`; // one Fox News, not East, West and HD
+      if (seen.has(key)) return;
+      seen.add(key);
+      picked[k].push({ it, i, title, year });
+    });
+    for (const [k, label] of SUGG_KINDS) {
+      if (!picked[k].length) continue;
+      box.append(el('span', 'tvh-sugg-head', label));
+      for (const { it, i, title, year } of picked[k]) {
+        const b = el('button', `tvh-sugg ${k}`);
+        b.type = 'button';
+        b.dataset.i = i;
+        b.setAttribute('role', 'option');
+        const nn = k === 'live' ? T().guide.peek(it) : null;
+        const sub = k === 'live' ? (nn?.now?.title ? `Now: ${nn.now.title}` : (it.group || 'Live')) : [k === 'movie' ? 'Movie' : 'Show', year, it.genre?.split(/[,/]/)[0]].filter(Boolean).join(' · ');
+        b.innerHTML = `<span class="ts-ic">${ICONS[k]}</span><span class="ts-t">${markMatch(title, query)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}`;
+        box.append(b);
+      }
+    }
+    box.hidden = !box.childElementCount;
+    if (keep != null) (box.querySelector(`.tvh-sugg[data-i="${keep}"]`) || box.querySelector('.tvh-sugg') || bodyEl.querySelector('.tvh-search-input'))?.focus({ preventScroll: true });
   }
 
   // Before anything is typed: the most-watched networks you have (popular.js), then this week's trending movies and
@@ -1208,11 +1256,12 @@ function initTV() {
     return groups;
   }
 
-  async function submitSearch() {
+  async function submitSearch(auto = false) {
     clearTimeout(searchInputTimer);
+    clearTimeout(searchAutoTimer);
     const input = bodyEl.querySelector('.tvh-search-input');
     searchQuery = input?.value.trim() || '';
-    if (input) input.value = searchQuery;
+    if (input && !auto) input.value = searchQuery; // while typing, leave the trailing space alone
     const run = ++searchRun;
     if (!searchQuery) {
       searchSubmitted = false;
@@ -1261,18 +1310,29 @@ function initTV() {
           aria-label="Search live channels, movies, and shows" placeholder="Search channels, movies, and shows…">
         <button class="btn" type="submit">Search</button>
       </form>
+      <div class="tvh-typeahead" role="listbox" aria-label="Suggestions" hidden></div>
       <p class="tvh-search-status" aria-live="polite"></p>
       <div class="tvh-search-results"></div>`;
     searchRowsEl = bodyEl.querySelector('.tvh-search-results');
+    const typeaheadEl = bodyEl.querySelector('.tvh-typeahead');
     const form = bodyEl.querySelector('.tvh-search-form');
     const input = bodyEl.querySelector('.tvh-search-input');
     input.value = searchQuery;
     form.addEventListener('submit', (event) => { event.preventDefault(); submitSearch(); });
     input.addEventListener('input', () => {
       searchQuery = input.value;
-      searchSubmitted = false;
       clearTimeout(searchInputTimer);
+      clearTimeout(searchAutoTimer);
       searchInputTimer = setTimeout(drawSearchResults, 120);
+      // No Search button needed: a short pause in typing searches (and, the first time, loads) the whole library
+      searchAutoTimer = setTimeout(() => submitSearch(true), 350);
+    });
+    typeaheadEl.addEventListener('click', (e) => {
+      const b = e.target.closest?.('.tvh-sugg');
+      const it = b && searchResults[+b.dataset.i];
+      if (!it) return;
+      if (kindOf(it) === 'live') playFromHome(it);
+      else { searchRestoreI = +b.dataset.i; openVod(it, +b.dataset.i); }
     });
     resetSearchCatalogs();
     drawSearchResults();
@@ -3165,12 +3225,22 @@ function initTV() {
     }
     if (tab === 'search' && (t?.classList.contains('tvh-search-input') || t?.matches('.tvh-search-form button'))) {
       if (key === 'ArrowDown') {
+        const firstSugg = bodyEl.querySelector('.tvh-typeahead:not([hidden]) .tvh-sugg');
+        if (firstSugg) { firstSugg.focus(); return true; }
         const firstResult = bodyEl.querySelector('.tvh-search-results .tvh-row');
         if (firstResult) firstResult.focus();
         else if (t.classList.contains('tvh-search-input')) bodyEl.querySelector('.tvh-search-form button')?.focus();
         return true;
       }
       if (key === 'ArrowUp' && t.classList.contains('tvh-search-input')) { toTabs(); return true; }
+    }
+    if (tab === 'search' && t?.classList.contains('tvh-sugg')) {
+      const all = [...bodyEl.querySelectorAll('.tvh-sugg')], at = all.indexOf(t);
+      if (key === 'ArrowUp') (all[at - 1] || bodyEl.querySelector('.tvh-search-input'))?.focus();
+      else if (key === 'ArrowDown') (all[at + 1] || bodyEl.querySelector('.tvh-search-results .tvh-row'))?.focus();
+      else if (key === 'ArrowLeft') toTabs();
+      else bodyEl.querySelector('.tvh-search-results .tvh-row')?.focus(); // ▶ jumps to the posters
+      return true;
     }
     // The trending banner: ◀ ▶ step through its titles (◀ from the first one opens the categories), ▼ the posters
     if (t?.classList.contains('tvh-hero')) {
@@ -3203,7 +3273,7 @@ function initTV() {
         if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0, behavior: 'smooth' }); } else toTabs();
         return true;
       }
-      if (key === 'ArrowUp' && tab === 'search' && first === t) { bodyEl.querySelector('.tvh-search-input')?.focus(); return true; }
+      if (key === 'ArrowUp' && tab === 'search' && first === t) { const s = [...bodyEl.querySelectorAll('.tvh-typeahead:not([hidden]) .tvh-sugg')].pop(); (s || bodyEl.querySelector('.tvh-search-input'))?.focus(); return true; }
       // ▲ ▼ stay in the list: from the whole of Home, a category in the folded drawer can be "nearer" than the row above
       if (key === 'ArrowDown' || key === 'ArrowUp') {
         if (moveRepeated(bodyEl, key, e) === false && key === 'ArrowUp') toTabs();

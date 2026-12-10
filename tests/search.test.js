@@ -47,3 +47,18 @@ test('reuses normalized catalog fields while keeping dynamic fields current', ()
   assert.deepEqual(index.search('evening').map(({ item: found }) => found), [item]);
   assert.equal(fieldReads, 1);
 });
+
+test('forgives a typo in a title word once exact matches run short', () => {
+  const items = [{ name: 'Interstellar' }, { name: 'Breaking Bad' }, { name: 'The Bear' }, { name: 'Spider-Man: No Way Home' }];
+  assert.deepEqual(searchCatalog(items, 'intersteller').map(({ item }) => item.name), ['Interstellar']);
+  assert.deepEqual(searchCatalog(items, 'brekaing bad').map(({ item }) => item.name), ['Breaking Bad']);
+  assert.deepEqual(searchCatalog(items, 'breaking ba').map(({ item }) => item.name), ['Breaking Bad']);
+  assert.deepEqual(searchCatalog(items, 'spiderman').map(({ item }) => item.name), ['Spider-Man: No Way Home']);
+  assert.deepEqual(searchCatalog(items, 'bea').map(({ item }) => item.name), ['The Bear']); // short words stay exact
+});
+
+test('a typo match ranks below exact matches', () => {
+  const items = [{ name: 'Bears' }, { name: 'Beard' }];
+  const found = searchCatalog(items, 'beard', { fuzzyBelow: 99 }).map(({ item }) => item.name);
+  assert.deepEqual(found, ['Beard', 'Bears']);
+});

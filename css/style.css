@@ -2075,3 +2075,21 @@ html.tv:not(.tv-web) video::cue { font-size: 1.15em; }
 html.mini-player.mini-br .tvh-body.sports, html.mini-player.mini-bl .tvh-body.sports { padding-bottom: 14px; }
 html.mini-player.mini-br .tvh-body.sports .sp-detail { padding-bottom: calc(var(--mini-w) * 9 / 16 + var(--mini-bar) + 24px); }
 html.mini-player.mini-bl .tvh-body.sports .sp-rail { padding-bottom: calc(var(--mini-w) * 9 / 16 + var(--mini-bar) + 24px); }
+
+/* Search typeahead: the best titles by kind right under the box (channels, movies, shows) */
+.tvh-typeahead { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 4px 12px; margin-top: -4px;
+  padding: 10px; border-radius: 14px; background: rgba(127,127,127,.12); border: 1px solid rgba(127,127,127,.2); }
+.tvh-typeahead[hidden] { display: none; }
+.tvh-sugg-head { grid-column: 1 / -1; margin: 6px 6px 0; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3, #888); }
+.tvh-sugg-head:first-child { margin-top: 0; }
+.tvh-sugg { display: grid; grid-template-columns: 26px 1fr; grid-template-rows: auto auto; column-gap: 10px; align-items: center; text-align: left;
+  padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+.tvh-sugg .ts-ic { grid-row: 1 / span 2; display: grid; place-items: center; opacity: .7; }
+.tvh-sugg .ts-ic svg { width: 20px; height: 20px; }
+.tvh-sugg .ts-t { font-size: 17px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvh-sugg .ts-t b { font-weight: 800; }
+.tvh-sugg small { grid-column: 2; font-size: 13px; color: var(--ink-3, #888); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvh-sugg:hover { background: rgba(127,127,127,.16); }
+.tvh-sugg:focus { outline: 3px solid var(--accent, #2f5d9b); outline-offset: -1px; background: rgba(127,127,127,.2); }
+html.tv .tvh-sugg .ts-t { font-size: 20px; }
+@media (max-width: 600px) { .tvh-typeahead { grid-template-columns: 1fr; } }
