@@ -502,6 +502,28 @@ async function trendingRanks(kind, items) {
 const galleryGroups = (kind) => [...new Set(state.library.filter((c) => kindOf(c) === kind).map((c) => c.group))]
   .sort((a, b) => a.localeCompare(b)).map((g) => ({ id: g, name: g }));
 
+// The full movie/show list is kept in IndexedDB per playlist, so search has it at once after a restart.
+// Older than 6 h, the saved copy still answers and a fresh one downloads quietly for next time.
+const FULL_LIST_TTL = 6 * 3600 * 1000;
+const fullListKey = (lib, kind) => state.source?.url && `vod-all:${kind}:${playlistKey(state.source.url)}`;
+async function savedFullList(lib, kind) {
+  const key = fullListKey(lib, kind);
+  const saved = key && await cacheGet(key);
+  if (!Array.isArray(saved?.items) || state.xlib !== lib) return null;
+  lib.everything ??= {};
+  lib.everything[kind] = saved.items;
+  if (Date.now() - (saved.at || 0) > FULL_LIST_TTL) {
+    const quiet = Object.create(Object.getPrototypeOf(lib), Object.getOwnPropertyDescriptors(lib)); // same login, own session copy
+    quiet.everything = {};
+    quiet.all(kind).then((fresh) => cachePut(key, { at: Date.now(), items: fresh })).catch(() => {});
+  }
+  return saved.items;
+}
+function saveFullList(lib, kind, items) {
+  const key = fullListKey(lib, kind);
+  if (key && items?.length) cachePut(key, { at: Date.now(), items });
+}
+
 // Every movie/series of a kind, for searching across categories. Honours the content filter.
 async function allOfKind(kind, onProgress) {
   if (!state.xlib) return state.library.filter((c) => kindOf(c) === kind);
@@ -512,8 +534,12 @@ async function allOfKind(kind, onProgress) {
   let itemCount = 0;
   let failed = false;
   try {
-    if (!onProgress) showLoading('Loading the full list to search it…');
-    items = await lib.all(kind, onProgress || ((p) => showLoading(`Loading the full list · ${mb(p.received)}`)));
+    items = lib.everything?.[kind] || await savedFullList(lib, kind);
+    if (!items) {
+      if (!onProgress) showLoading('Loading the full list to search it…');
+      items = await lib.all(kind, onProgress || ((p) => showLoading(`Loading the full list · ${mb(p.received)}`)));
+      saveFullList(lib, kind, items);
+    }
     const allowed = new Set(vodCategories(kind).map((c) => c.id));
     const filtered = items.filter((i) => allowed.has(i.catId));
     itemCount = filtered.length;

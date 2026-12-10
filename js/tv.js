@@ -123,8 +123,49 @@ function initTV() {
     searchLoads.set(kind, request);
     return request;
   }
+  // Search is ready before you type: the full movie and show lists load (from the saved copy when there is one)
+  // and the index is built in idle time. On the TV with something playing that waits for the Search tab, so the
+  // download never competes with the picture.
+  let warmSig = '', warmTimer = 0;
+  function warmSearch(now = false) {
+    const sig = searchSignature();
+    if (!sig || sig === warmSig) return;
+    if (!now && !WEB && O().state.current) return;
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 50));
+      idle(async () => {
+        if (searchSignature() !== sig || warmSig === sig) return;
+        const kinds = ['movie', 'series'].filter((k) => T().hasKind(k));
+        if (!kinds.length && !liveAll().length) return; // the playlist is still arriving
+        warmSig = sig;
+        for (const kind of kinds) {
+          try { await searchPool(kind); } catch { warmSig = ''; return; } // try again next time
+          if (searchSignature() !== sig) return;
+        }
+        idle(() => { ensureSearchIndex(); if (tab === 'search' && searchQuery.trim()) drawSearchResults(); });
+      });
+    }, now ? 0 : 4000);
+  }
   function matchingSearchResults(query) {
     if (!normalizeSearchText(query)) return [];
+    const indexBuildMs = ensureSearchIndex();
+    const started = performance.now();
+    searchResults = searchIndex.search(query).map(({ item }) => item);
+    const durationMs = Math.round(performance.now() - started);
+    if (durationMs + indexBuildMs >= 150) {
+      logEvent('perf', 'TV search filter', {
+        durationMs,
+        indexBuildMs,
+        catalogSize: searchIndex.size,
+        resultCount: searchResults.length,
+        queryLength: String(query).length,
+      }, { dedupe: false });
+    }
+    return searchResults;
+  }
+  function ensureSearchIndex() {
+    resetSearchCatalogs();
     const moviePool = searchPools.get('movie') || emptySearchPool;
     const seriesPool = searchPools.get('series') || emptySearchPool;
     const movieSelection = vodCategorySelection('movie');
@@ -155,19 +196,7 @@ function initTV() {
       searchIndexMovieCategories = movieCategorySignature;
       searchIndexSeriesCategories = seriesCategorySignature;
     }
-    const started = performance.now();
-    searchResults = searchIndex.search(query).map(({ item }) => item);
-    const durationMs = Math.round(performance.now() - started);
-    if (durationMs + indexBuildMs >= 150) {
-      logEvent('perf', 'TV search filter', {
-        durationMs,
-        indexBuildMs,
-        catalogSize: searchIndex.size,
-        resultCount: searchResults.length,
-        queryLength: String(query).length,
-      }, { dedupe: false });
-    }
-    return searchResults;
+    return indexBuildMs;
   }
   // The Live tab toggles between provider channels and what's airing now (Sports, Movies, News…).
   // Remembered once you pick a view; until then On Now is the default when the provider has a guide.
@@ -702,6 +731,7 @@ function initTV() {
 
   // ---------- Home ----------
   function renderTabs() {
+    warmSearch();
     tabsEl.innerHTML = '';
     const defs = [];
     const canSearch = liveAll().length || T().hasKind('movie') || T().hasKind('series');
@@ -1336,6 +1366,7 @@ function initTV() {
     });
     resetSearchCatalogs();
     drawSearchResults();
+    warmSearch(true);
   }
 
   // ---------- Home: one screen of tiles ----------
