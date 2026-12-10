@@ -83,6 +83,21 @@ export class Similar {
     return meta;
   }
 
+  // The main cast, billing order: [{ name, role, photo }] (photo is a TMDB profile path or ''). A show's cast covers
+  // all its seasons (aggregate credits), so the regulars come first rather than whoever was in the latest episode.
+  async credits({ type, id }) {
+    const key = `tmdb-cast:${type}:${id}`;
+    const cached = await cacheGet(key);
+    if (cached && Date.now() - cached.at < 30 * 86400000) return cached.cast;
+    const d = await this.api(`/${type}/${id}/${type === 'tv' ? 'aggregate_credits' : 'credits'}`);
+    const cast = (d.cast || []).slice(0, 15).map((c) => ({
+      name: c.name || '', photo: c.profile_path || '',
+      role: c.character || c.roles?.map((r) => r.character).filter(Boolean)[0] || '',
+    })).filter((c) => c.name);
+    cachePut(key, { at: Date.now(), cast });
+    return cast;
+  }
+
   // TMDB's picks for a title, best first: [{ id, title, year }].
   async recommendations({ type, id }) {
     const key = `tmdb-recs:${type}:${id}`;

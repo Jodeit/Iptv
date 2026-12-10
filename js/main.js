@@ -424,13 +424,39 @@ function catalogIndex(kind, onProgress) {
   return promise;
 }
 
-async function moreLike(item, details, onProgress) {
+// Without TMDB (no key, or none of its picks are here): titles from the same genre, else the same folder, best rated
+// first, so a title page still has somewhere to go next.
+function localLike(item, index, limit = 18) {
+  const words = (g) => String(g || '').toLowerCase().split(/[,/&|]+/).map((w) => w.trim()).filter(Boolean);
+  const mine = new Set(words(item.genre));
+  const base = parseTitle(item.name).title.toLowerCase();
+  const scored = [];
+  for (const it of index.items) {
+    if (it.id === item.id || parseTitle(it.name).title.toLowerCase() === base) continue;
+    const shared = words(it.genre).filter((w) => mine.has(w)).length;
+    const score = shared * 2 + (item.group && it.group === item.group ? 1 : 0);
+    if (score) scored.push({ it, score });
+  }
+  return scored.sort((a, b) => b.score - a.score || (+b.it.rating || 0) - (+a.it.rating || 0) || (b.it.year || 0) - (a.it.year || 0))
+    .slice(0, limit).map((x) => x.it);
+}
+
+async function moreLike(item, details, onProgress, { local = false } = {}) {
+  if (local && !similar.enabled()) {
+    const kind = kindOf(item) === 'series' ? 'series' : 'movie';
+    const items = localLike({ ...item, genre: details.genre || item.genre }, await catalogIndex(kind, onProgress));
+    return { items, note: items.length ? '' : 'Nothing similar found in your library yet.', local: true };
+  }
   if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Account & sync to see recommendations.' };
   const kind = kindOf(item) === 'series' ? 'series' : 'movie';
   const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
   if (!ref) return { items: [], note: 'TMDB doesn’t know this title, so there are no recommendations.' };
   const [recs, index] = await Promise.all([similar.recommendations(ref), catalogIndex(kind, onProgress)]);
   const items = matchCatalog(recs, index, item.id);
+  if (!items.length && local) {
+    const near = localLike({ ...item, genre: details.genre || item.genre }, index);
+    if (near.length) return { items: near, note: '', local: true };
+  }
   return {
     items,
     note: items.length ? '' : recs.length ? `None of TMDB’s ${recs.length} recommendations are on your provider${state.xlib && settings.contentFilter.on ? ' (in the categories your content filter keeps)' : ''}.` : 'TMDB has no recommendations for this title yet.',
@@ -2634,6 +2660,14 @@ window.o3xr = {
       metaReady: () => localMetaReady,
       hasMeta: () => !!profiles.doc.tmdbKey,
       trending: (kind, items) => trendingFor(kind, items),
+      // A title page's cast (TMDB, with photos) → [{ name, role, photo }], or [] without a key or a match
+      cast: async (item, details = {}) => {
+        if (!similar.enabled()) return [];
+        const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
+        return ref ? (await similar.credits(ref)).map((c) => ({ ...c, photo: c.photo ? `${TMDB_IMG}w185${c.photo}` : '' })) : [];
+      },
+      // "More like this" for a title page: TMDB's picks you have, else the same genre or folder in your library
+      moreLike: (item, details = {}, onProgress) => moreLike(item, details, onProgress, { local: true }),
       trendingRanks: (kind, items) => trendingRanks(kind, items),
       // A title's page: details for a film, the episode list for a show
       details: (item) => (kindOf(item) === 'series'

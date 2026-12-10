@@ -2093,3 +2093,37 @@ html.mini-player.mini-bl .tvh-body.sports .sp-rail { padding-bottom: calc(var(--
 .tvh-sugg:focus { outline: 3px solid var(--accent, #2f5d9b); outline-offset: -1px; background: rgba(127,127,127,.2); }
 html.tv .tvh-sugg .ts-t { font-size: 20px; }
 @media (max-width: 600px) { .tvh-typeahead { grid-template-columns: 1fr; } }
+
+/* ---------- A title's cast and "More like this" (v0.45) ---------- */
+.tvd-card:not(.series) .tvd-main { overflow-y: auto; scrollbar-width: none; padding: 3px 3px 20px; margin: -3px; }
+.tvd-card:not(.series) .tvd-plot { -webkit-line-clamp: 4; }
+.tvd-sec { flex: none; display: grid; gap: 6px; margin-top: 10px; }
+.tvd-sec h2, .tvd-panel-body h2 { margin: 0; font-size: 18px; font-weight: 800; color: var(--espresso); }
+.tvd-sec h2 small, .tvd-panel-body h2 small { font-size: 13px; font-weight: 600; opacity: .6; margin-left: 6px; }
+.tvd-note { margin: 0; font-size: 14px; color: #8a7d68; }
+.tvd-cast { display: flex; gap: 14px; overflow: hidden; padding-bottom: 2px; }
+.tvd-person { flex: none; width: 88px; display: grid; justify-items: center; gap: 2px; text-align: center; }
+.tvd-person .ph { width: 62px; height: 62px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: rgba(110,84,40,.14); margin-bottom: 4px; }
+.tvd-person .ph img { width: 100%; height: 100%; object-fit: cover; }
+.tvd-person .ph em { font-style: normal; font-weight: 800; font-size: 22px; color: #8a6a3a; }
+.tvd-person b { font-size: 13px; line-height: 1.2; max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--espresso); }
+.tvd-person small { font-size: 12px; line-height: 1.2; color: #8a7d68; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvd-more { display: flex; gap: 14px; overflow-x: auto; scrollbar-width: none; padding: 4px 4px 6px; margin: -4px; }
+.tvd-like { flex: none; width: 128px; display: grid; gap: 3px; text-align: left; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.tvd-like .pc { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: linear-gradient(160deg, #c9b48a, #8a6a3a); border: 3px solid transparent; transition: transform .12s ease; }
+.tvd-like .pc img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.tvd-like .pc em { padding: 8px; font-style: normal; font-weight: 700; font-size: 13px; text-align: center; color: #fffaf0; }
+.tvd-like b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--espresso); }
+.tvd-like small { font-size: 12px; color: #8a7d68; min-height: 1em; }
+.tvd-card:not(.series) .tvd-main > * { flex: none; }
+html.tv .tvd-like:focus { outline: none; }
+.tvd-like:focus .pc { border-color: var(--espresso); transform: scale(1.04); box-shadow: 0 0 0 2px rgba(255,250,240,.85); }
+.tvd-panel-body { flex: 1; min-height: 0; display: grid; gap: 10px; align-content: start; padding: 6px 3px 3px; overflow: hidden; }
+.tvd-panel-body .tvd-cast { flex-wrap: wrap; row-gap: 16px; }
+.tvd-card.series .tvd-like { width: 118px; }
+html.theme-dark .tvd-sec h2, html.theme-dark .tvd-panel-body h2, html.theme-dark .tvd-person b, html.theme-dark .tvd-like b { color: var(--ink); }
+html.theme-dark .tvd-note, html.theme-dark .tvd-person small, html.theme-dark .tvd-like small { color: var(--ink-3); }
+html.theme-dark .tvd-person .ph { background: rgba(255,255,255,.08); }
+html.theme-dark .tvd-person .ph em { color: var(--ink-2); }
+html.theme-dark .tvd-like .pc { background: linear-gradient(160deg, #2a2a2e, #161618); }
+html.theme-dark .tvd-like:focus .pc { border-color: #fff; box-shadow: 0 0 0 3px var(--gold); }

@@ -2933,10 +2933,14 @@ function initTV() {
   // ---------- A single movie or show ----------
   // Poster and scores on the left; plot, actions and, for a show, seasons and episodes on the right. Everything on it
   // is a button, so ▲▼◀▶ move between them and OK presses.
-  let dItem = null, dData = null, dSeason = null, dSeq = 0;
+  // Below that, the cast (TMDB photos, else the provider's names) and "More like this": TMDB's picks that your
+  // provider has (else the same genre or folder), each opening its own page; Back walks back through them. A show
+  // keeps its episodes in view: Cast and More like this are chips after its seasons.
+  let dItem = null, dData = null, dSeason = null, dSeq = 0, dCast = null, dMore = null, dPanel = 'eps', dStack = [];
   const pad2 = (n) => String(n ?? 0).padStart(2, '0');
-  function openDetail(item) {
-    dItem = item; dData = null; dSeason = null;
+  function openDetail(item, { stack = false } = {}) {
+    if (!stack) dStack = [];
+    dItem = item; dData = null; dSeason = null; dCast = null; dMore = null; dPanel = 'eps';
     const seq = ++dSeq;
     document.documentElement.classList.add('detail-open');
     detail.classList.remove('hidden');
@@ -2945,10 +2949,20 @@ function initTV() {
     syncPicture();
     detail.querySelector('[data-k="primary"]')?.focus();
     T().vod.rating(item);
-    T().vod.details(item).then((d) => { if (seq === dSeq) { dData = d; paintDetail(); } })
-      .catch((e) => { if (seq === dSeq) { dData = e.message; paintDetail(); } });
+    const extras = (d) => {
+      if (seq !== dSeq) return;
+      const info = d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+      const done = (k, v) => { if (seq !== dSeq) return; if (k === 'cast') dCast = v; else dMore = v; paintDetail(); };
+      (T().vod.cast?.(item, info) || Promise.resolve([])).then((c) => done('cast', c)).catch(() => done('cast', []));
+      (T().vod.moreLike?.(item, info, (n, total) => { if (seq === dSeq && !dMore?.items) { dMore = { loading: `Checking your library · ${n} of ${total} folders (once a day)` }; paintDetail(); } }) || Promise.resolve({ items: [] }))
+        .then((m) => done('more', m)).catch((e) => done('more', { items: [], note: `Couldn’t get recommendations: ${e.message}` }));
+    };
+    T().vod.details(item).then((d) => { if (seq === dSeq) { dData = d; paintDetail(); extras(d); } })
+      .catch((e) => { if (seq === dSeq) { dData = e.message; paintDetail(); extras(null); } });
   }
   function closeDetail(viaBack) {
+    if (viaBack && dStack.length) { openDetail(dStack.pop(), { stack: true }); return; } // back to the title you came from
+    dStack = [];
     dSeq++;
     detail.classList.add('hidden');
     document.documentElement.classList.remove('detail-open');
@@ -2976,8 +2990,22 @@ function initTV() {
     ].join('');
     const people = [
       (d.director || item.director || r.director) && `<span><i>Director</i> ${esc(d.director || item.director || r.director)}</span>`,
-      (d.cast || item.cast || r.actors) && `<span><i>Cast</i> ${esc(String(d.cast || item.cast || r.actors).split(',').slice(0, 5).join(', '))}</span>`,
     ].filter(Boolean).join('');
+    // The cast: TMDB's (with photos and parts) once it is in, else the names the provider or OMDb lists
+    const castNames = String(d.cast || item.cast || r.actors || '').split(',').map((x) => x.trim()).filter((x) => x && x !== 'N/A').slice(0, 12);
+    const castList = dCast?.length ? dCast : castNames.map((name) => ({ name, role: '', photo: '' }));
+    const initials = (n) => esc(n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase());
+    const castHtml = castList.length
+      ? `<div class="tvd-cast">${castList.map((c) => `<div class="tvd-person"><span class="ph">${c.photo ? `<img alt="" src="${esc(c.photo)}" referrerpolicy="no-referrer">` : `<em>${initials(c.name)}</em>`}</span><b>${esc(c.name)}</b>${c.role ? `<small>${esc(c.role)}</small>` : ''}</div>`).join('')}</div>`
+      : `<p class="tvd-note">${dCast === null ? 'Loading the cast…' : 'No cast listed for this title.'}</p>`;
+    const more = dMore?.items || [];
+    const moreHtml = more.length
+      ? `<div class="tvd-more">${more.map((m, k) => {
+        const mr = T().vod.peek(m) || {}, mt = T().vod.title(m), mp = m.logo || mr.poster;
+        return `<button class="tvd-like" data-k="m${k}" data-m="${k}"><span class="pc">${mp ? `<img alt="" src="${esc(mp)}" referrerpolicy="no-referrer">` : ''}<em>${esc(mt.title || m.name)}</em></span><b>${esc(mt.title || m.name)}</b><small>${esc(String(m.year || mt.year || mr.year || ''))}</small></button>`;
+      }).join('')}</div>`
+      : `<p class="tvd-note">${esc(!dMore ? 'Finding titles like this…' : dMore.loading || dMore.note || 'Nothing like this in your library yet.')}</p>`;
+    const moreHead = `More like this${dMore?.local && more.length ? ' <small>from your library</small>' : ''}`;
     const prog = T().vod.progress(item);
     const canResume = !series && prog && prog.t > 30 && prog.t < prog.d - 60;
     let actions = '', lower = '';
@@ -3001,12 +3029,12 @@ function initTV() {
       }
       detail._next = { next, at };
       actions = `<button class="btn" data-k="primary">${esc(label)}</button>`;
-      lower = `<div class="tvd-seasons">${seasons.map((s) => `<button class="tvd-season${s === dSeason ? ' on' : ''}" data-k="s${s}" data-s="${s}">Season ${s}</button>`).join('')}</div>
-        <div class="tvd-eps">${eps.filter((e) => e.season === dSeason).map((ep, k) => {
+      lower = `<div class="tvd-seasons">${seasons.map((s) => `<button class="tvd-season${dPanel === 'eps' && s === dSeason ? ' on' : ''}" data-k="s${s}" data-s="${s}">Season ${s}</button>`).join('')}<button class="tvd-season tvd-panel${dPanel === 'cast' ? ' on' : ''}" data-k="pcast" data-p="cast">Cast</button><button class="tvd-season tvd-panel${dPanel === 'more' ? ' on' : ''}" data-k="pmore" data-p="more">More like this</button></div>
+        ${dPanel === 'cast' ? `<div class="tvd-panel-body">${castHtml}</div>` : dPanel === 'more' ? `<div class="tvd-panel-body">${moreHead !== 'More like this' ? `<h2>${moreHead}</h2>` : ''}${moreHtml}</div>` : `<div class="tvd-eps">${eps.filter((e) => e.season === dSeason).map((ep, k) => {
           const p = T().vod.progress(ep);
           const st = p?.d ? (p.t > p.d - 60 ? 'Watched' : `${fmtDur(p.t)} / ${fmtDur(p.d)}`) : esc(ep.runtime || '');
           return `<button class="tvd-ep" data-k="e${k}" data-e="${eps.indexOf(ep)}"><span class="n">${ep.episode || ''}</span><span class="t"><b>${esc(epTitle(ep, T().vod.title(item).title))}</b>${ep.plot ? `<small>${esc(ep.plot)}</small>` : ''}</span><span class="s">${st}</span><span class="p">▶</span></button>`;
-        }).join('')}</div>`;
+        }).join('')}</div>`}`;
     }
     const fav = T().isFav(item.id);
     detail.innerHTML = `<div class="tvd-card${series ? ' series' : ''}">
@@ -3019,6 +3047,7 @@ function initTV() {
         ${series ? '' : `<div class="tvd-people">${people}</div>`}
         <div class="tvd-actions">${actions}<button class="btn ghost" data-k="fav">${fav ? '★ Favorite' : '☆ Favorite'}</button>${inContinue(item) ? '<button class="btn ghost" data-k="forget" aria-label="Remove from Continue watching">✕ Remove</button>' : ''}</div>
         ${lower}
+        ${series ? '' : `<section class="tvd-sec"><h2>Cast</h2>${castHtml}</section><section class="tvd-sec"><h2>${moreHead}</h2>${moreHtml}</section>`}
       </div></div>`;
     const img = detail.querySelector('.tvd-poster img');
     if (img) img.onerror = () => img.replaceWith(el('em', '', esc(title || item.name)));
@@ -3035,7 +3064,14 @@ function initTV() {
       T().toast('Removed from Continue watching');
       paintDetail(); q('[data-k="fav"]')?.focus();
     });
-    for (const b of detail.querySelectorAll('.tvd-season')) b.onclick = () => { dSeason = +b.dataset.s; paintDetail(); detail.querySelector(`[data-k="s${dSeason}"]`)?.focus(); };
+    for (const b of detail.querySelectorAll('.tvd-season')) {
+      b.onclick = () => {
+        if (b.dataset.p) dPanel = b.dataset.p; else { dPanel = 'eps'; dSeason = +b.dataset.s; }
+        paintDetail(); detail.querySelector(`[data-k="${b.dataset.k}"]`)?.focus();
+      };
+    }
+    for (const img of detail.querySelectorAll('.tvd-person img, .tvd-like img')) img.onerror = () => img.remove();
+    for (const b of detail.querySelectorAll('.tvd-like')) b.onclick = () => { dStack.push(dItem); openDetail(more[+b.dataset.m], { stack: true }); };
     for (const b of detail.querySelectorAll('.tvd-ep')) {
       b.onclick = () => { const ep = eps[+b.dataset.e], p = T().vod.progress(ep); playFromDetail(ep, p && p.t > 30 && p.t < p.d - 60 ? p.t : 0); };
     }
