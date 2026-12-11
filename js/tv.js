@@ -1920,9 +1920,9 @@ function initTV() {
         for (const [i, l] of p.doc.playlists.entries()) {
           if (!t.isConnected) break; // left the screen: stop testing
           paintAccount(rows()[i], l.url, true);
-          setHealth(rows()[i], 'Testing a channel…', 'dim');
+          setHealth(rows()[i], 'Checking…', 'dim');
           let res;
-          try { res = await T().testPlaylist(l.url); } catch (err) { res = { skipped: err.message }; }
+          try { res = await T().testPlaylist(l.url, (msg) => setHealth(rows()[i], msg, 'dim')); } catch (err) { res = { skipped: err.message }; }
           healthSaved[hKey(l)] = { at: Date.now(), ...healthLine(res) };
           try { localStorage.setItem('tuner.health', JSON.stringify(healthSaved)); } catch { /* full */ }
           paintHealth(rows()[i], l);
@@ -2031,7 +2031,7 @@ function initTV() {
     if (h) setHealth(row, `${h.text} · tested ${ageText(h.at)}`, h.cls);
   }
   function healthLine(res) {
-    if (res?.skipped) return { text: `✗ Not tested: ${res.skipped}`, cls: /not downloaded/.test(res.skipped) ? 'dim' : 'bad' };
+    if (res?.skipped) return { text: `✗ Not tested: ${res.skipped}`, cls: 'bad' };
     if (res?.results?.[0]?.playing) return { text: `▶ ${res.results[0].channel} is playing now`, cls: 'ok' };
     const rs = res?.results || [];
     if (!rs.length) return { text: 'No channel to test', cls: 'dim' };
