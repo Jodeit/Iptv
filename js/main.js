@@ -876,7 +876,7 @@ async function explainRefusal(report, info) {
 
 // ---------- Playlist health ----------
 let healthQueue = Promise.resolve();
-async function testPlaylist(url) {
+async function testPlaylist(url, onStep = () => {}) {
   const xt = parseXtream(url);
   const out = { results: [] };
   if (xt) {
@@ -895,8 +895,13 @@ async function testPlaylist(url) {
     return { ...out, results: [{ channel: state.current.name, ok: true, playing: true, ms: 0 }] };
   }
   if (xt && out.account?.max != null && out.account.active >= out.account.max) return { ...out, skipped: 'every stream in use' };
-  const channels = showing && state.channels.length ? state.channels : (await cacheGet(playlistKey(url)).catch(() => null))?.channels;
-  if (!channels?.length) return { ...out, skipped: 'not downloaded yet' };
+  let channels = showing && state.channels.length ? state.channels : (await cacheGet(playlistKey(url)).catch(() => null))?.channels;
+  if (!channels?.length) {
+    onStep('Downloading its channel list…');
+    try { channels = await downloadForTest(url, xt); } catch (err) { return { ...out, skipped: `couldn’t download the channel list (${err.message})` }; }
+    if (!channels?.length) return { ...out, skipped: 'the playlist has no channels' };
+  }
+  onStep('Testing a channel…');
   const picks = bellwethers(channels, 2);
   for (const ch of picks) {
     const r = await probeChannel(streamCandidates(ch, url, { dupes: false }), { timeout: 7000 });
@@ -908,6 +913,38 @@ async function testPlaylist(url) {
     connections: out.account ? `${out.account.active ?? '?'} of ${out.account.max ?? '?'}` : null,
   }, { dedupe: false });
   return out;
+}
+
+// A playlist that was never opened: its live channels, downloaded in the background without touching what is showing,
+// and saved like an ordinary load so opening it later is instant.
+async function downloadForTest(url, xt) {
+  const key = playlistKey(url);
+  const name = profiles.doc.playlists.find((p) => playlistKey(p.url) === key)?.name || hostOf(xt?.server || url);
+  if (xt) {
+    const lib = new XtreamLibrary(xt, fetchJsonSmart);
+    let ok = false;
+    try { await lib.init({ prefetchLive: true }); ok = true; } catch (err) { if (err.status === 401 || /refused the login/.test(err.message)) throw err; }
+    if (ok) {
+      const channels = await lib.live(null);
+      annotate(channels);
+      cachePut(key, { url, name, savedAt: Date.now(), channels, xtream: { cats: lib.cats, streamBase: lib.streamBase, liveLoaded: 'all' } });
+      return channels;
+    }
+    // No usable player_api: the classic get.php playlist, as loading does
+  }
+  const plan = proxyPlan(url);
+  let channels;
+  if (plan === 'proxy-first') channels = await fetchPlaylist(url, { proxify: proxied });
+  else {
+    try { channels = await fetchPlaylist(url); } catch (err) {
+      if (!err.blocked || plan !== 'proxy-fallback') throw err;
+      channels = await fetchPlaylist(url, { proxify: proxied });
+      markBlocked(url);
+    }
+  }
+  annotate(channels);
+  cachePut(key, { url, name, savedAt: Date.now(), channels, tvgUrl: channels.tvgUrl });
+  return channels;
 }
 
 // ---------- CORS proxy ----------
@@ -2818,7 +2855,7 @@ window.o3xr = {
     // Does this playlist really stream? Opens ESPN (else the most watched network it has) the way the player would and
     // closes it as soon as video arrives. One test at a time, so one-stream accounts are never asked for two.
     // Resolves { account?, results: [{ channel, ok, status, why, ms, via }], skipped? }.
-    testPlaylist: (url) => (healthQueue = healthQueue.catch(() => {}).then(() => testPlaylist(url))),
+    testPlaylist: (url, onStep) => (healthQueue = healthQueue.catch(() => {}).then(() => testPlaylist(url, onStep))),
     // Rotten Tomatoes score and poster for a film title (undefined while it is being looked up)
     rating: (title) => ratings.get({ name: title, kind: 'movie' }),
     onRating: (f) => ratingListeners.add(f),
