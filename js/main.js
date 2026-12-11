@@ -1586,7 +1586,8 @@ function updateRowEpg(id) {
   }
 }
 
-const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }); // made once (cheaper than toLocaleTimeString)
+const fmtTime = (t) => CLOCK.format(t);
 
 function renderList() {
   const ul = $('channelList');
@@ -2645,6 +2646,7 @@ else loadBuiltinDemo();
 const vodClosedListeners = new Set(); // the TV's Movies / Shows grid wants to know when a title's page is backed out of
 gallery.app.onClosed = (viaBack) => { for (const f of vodClosedListeners) f(viaBack); };
 
+let liveOf = { lib: null, live: [] }; // o3xr.tv.live()'s copy
 // Debug handle for the console.
 window.o3xr = {
   theater, vrPanel, state, settings, profiles, account, gallery, ratings, similar, loadPlaylist: loadPlaylistUrl,
@@ -2666,7 +2668,11 @@ window.o3xr = {
     guide,
     isFav: (id) => state.favs.has(id),
     toggleFav: (ch) => toggleFav(ch),
-    live: () => state.library.filter((c) => kindOf(c) === 'live'),
+    // The same array until the library changes: the TV asks for it many times per key press (don't change it in place)
+    live: () => {
+      if (liveOf.lib !== state.library) liveOf = { lib: state.library, live: state.library.filter((c) => kindOf(c) === 'live') };
+      return liveOf.live;
+    },
     hasKind: (k) => state.xlib ? !!state.xlib.cats[k]?.length : state.library.some((c) => kindOf(c) === k),
     searchRevision: () => libraryRevision,
     searchAll: (kind, onProgress) => allOfKind(kind, onProgress),

@@ -36,7 +36,10 @@ function initTV() {
   const P = () => O()?.profiles;
   const T = () => O()?.tv;
   const host = location.host;
-  const fmtClock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  // One formatter, made once: toLocaleTimeString with options builds a new one on every call, which is slow on a TV and
+  // the guide formats hundreds of times per key press
+  const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+  const fmtClock = (t) => CLOCK.format(t);
   const fmtDur = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return `${h ? h + ':' : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`; };
   const html = document.documentElement;
   const WEB = !!window.__tunerWeb; // Tuner view in a browser (iPhone, iPad): touch instead of a remote
@@ -228,8 +231,19 @@ function initTV() {
   // playlist's own channel numbers, or A to Z
   const LIVE_SORTS = [['popular', 'Popular'], ['number', 'Number'], ['az', 'A to Z']];
   let liveSort = (() => { try { const v = localStorage.getItem('tvLiveSort'); if (LIVE_SORTS.some(([k]) => k === v)) return v; } catch { /* fine */ } return 'popular'; })();
+  // Sorting every channel is slow on a TV, so the whole list is sorted once per library and sort, and a group or the
+  // guide's picks are taken from it in that order
+  let sortedOf = { all: null, sort: '', out: [] };
   function liveSorted(list) {
     if (liveSort === 'number') return list;
+    const all = liveAll();
+    if (sortedOf.all !== all || sortedOf.sort !== liveSort) sortedOf = { all, sort: liveSort, out: sortBy(all) };
+    if (list === all) return sortedOf.out;
+    if (list.length < 400) return sortBy(list);
+    const keep = new Set(list);
+    return sortedOf.out.filter((c) => keep.has(c));
+  }
+  function sortBy(list) {
     const name = (c) => (c.clean || c.name || '').toLowerCase();
     return liveSort === 'az' ? [...list].sort((a, b) => name(a).localeCompare(name(b))) : byPopularity(list);
   }
@@ -237,6 +251,7 @@ function initTV() {
   // Every live channel that has a current programme, tagged with its kind. Rebuilt on demand and every few
   // seconds while the guide is still arriving; classification is a handful of regexes per channel.
   let nowData = [], nowMap = new Map(), nowAt = 0;
+  const genreMemo = new WeakMap(); // programme → { ch, genre }
   function computeNow(force = false) {
     if (!force && Date.now() - nowAt < 2500) return;
     nowAt = Date.now();
@@ -244,7 +259,10 @@ function initTV() {
     for (const ch of liveAll()) {
       const nn = g.peek(ch, t);
       if (!nn?.now) continue;
-      const genre = genreOf(nn.now, ch).genre;
+      // Classifying is a dozen regexes per programme: remember it per programme, so opening Live again is cheap
+      let gm = genreMemo.get(nn.now);
+      if (!gm || gm.ch !== ch) genreMemo.set(nn.now, gm = { ch, genre: genreOf(nn.now, ch).genre });
+      const genre = gm.genre;
       const x = { ch, p: nn.now, nx: nn.next, genre };
       if (genre === 'Sports') { sports.want(sports.leagueOf(nn.now)); x.sp = sports.match(ch, nn.now); }
       out.push(x);
@@ -777,6 +795,7 @@ function initTV() {
       b.dataset.tab = k;
       if (!WEB) b.setAttribute('aria-label', label);
       b.onclick = () => {
+        cancelTab();
         goTab(k, k === 'live' && !liveTabFocusedFromElsewhere);
         liveTabFocusedFromElsewhere = false;
         commitView(); focusFirstInBody();
@@ -785,9 +804,8 @@ function initTV() {
       // passing over them does not fetch a category.
       b.onfocus = () => {
         liveTabFocusedFromElsewhere = k === 'live' && tab !== 'live';
-        clearTimeout(vodTabTimer);
-        if (k === 'movie' || k === 'series') vodTabTimer = setTimeout(() => { if (document.activeElement === b) goTab(k); }, 350);
-        else goTab(k);
+        if (tabNow() === k) { cancelTab(); markTabs(); return; } // already open (or back on it before the page changed)
+        queueTab(k, b);
       };
       tabsEl.append(b);
     }
@@ -797,7 +815,7 @@ function initTV() {
       s.dataset.tab = 'search';
       s.title = 'Search';
       s.setAttribute('aria-label', 'Search');
-      s.onclick = () => { goTab('search'); commitView(); focusFirstInBody(); }; // no focus-to-open: passing over it must not switch the view
+      s.onclick = () => { cancelTab(); goTab('search'); commitView(); focusFirstInBody(); }; // no focus-to-open: passing over it must not switch the view
       tabsEl.append(s);
     }
     if (WEB) tabsEl.append(ver); // the TV says it by the clock instead, so the menu pill keeps its size
@@ -859,11 +877,30 @@ function initTV() {
     const order = [...tabsEl.querySelectorAll('.tvh-tab')].map((b) => b.dataset.tab);
     const a = order.indexOf(from), b = order.indexOf(to);
     if (a < 0 || b < 0 || a === b) return;
-    for (const n of [bodyEl, chipsEl]) {
-      n.classList.remove('slide-l', 'slide-r');
-      void n.offsetWidth; // restart the animation
-      n.classList.add(b > a ? 'slide-r' : 'slide-l');
-    }
+    // The Web Animations API restarts the slide without forcing a layout of the new page first (reading offsetWidth
+    // to restart a CSS animation did, twice, on every tab change)
+    if (REDUCED_MOTION.matches) return;
+    const dx = b > a ? 18 : -18;
+    for (const x of slideAnims) x.cancel();
+    slideAnims = [bodyEl, chipsEl].map((n) => n.animate?.([{ opacity: 0, transform: `translate3d(${dx}px, 0, 0)` }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'ease-out' })).filter(Boolean);
+  }
+  let slideAnims = [];
+  const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)');
+  // Moving along the tab bar: the highlight follows at once, and the page under it is built only once you stop on a tab
+  // (a short pause), so ◀ ▶ across several tabs doesn't build every page on the way. Movies and Shows wait a little
+  // longer, so passing over them does not fetch a category.
+  let tabTimer = 0, tabPending = null;
+  function queueTab(k, b) {
+    clearTimeout(tabTimer);
+    for (const x of tabsEl.querySelectorAll('.tvh-tab')) if (x.dataset.tab !== 'cast' && x.dataset.tab !== 'airplay') x.classList.toggle('on', x === b);
+    tabPending = k;
+    tabTimer = setTimeout(flushTab, k === 'movie' || k === 'series' ? 350 : 150);
+  }
+  function cancelTab() { clearTimeout(tabTimer); tabPending = null; }
+  function flushTab() {
+    const k = tabPending;
+    cancelTab();
+    if (k) goTab(k);
   }
   function goTab(k, toggleLive = false) {
     const from = tabNow();
@@ -2032,7 +2069,7 @@ function initTV() {
   const cap = el('div', 'tvh-cap');
   home.append(cap);
   // The channel the details panel describes: the highlighted row, else what's playing
-  let capCh = null;
+  let capCh = null, capHtml = '', prevHtml = '';
   const capPrev = el('div', 'tvh-prev');
   document.body.append(capPrev); // above the picture window, which sits above Home
   function paintCap(ch) {
@@ -2042,8 +2079,9 @@ function initTV() {
     if (!c || c._none || c._day || kindOf(c) !== 'live') c = cur && kindOf(cur) === 'live' ? cur : null;
     if (!c && tab === 'live') c = listCache.map((x) => x?._real || x).find((x) => x && !x._none && !x._day && kindOf(x) === 'live') || null; // nothing picked yet: the first channel
     // The empty picture window: nothing is playing yet, or a channel is still tuning
-    capPrev.innerHTML = cur ? `<b>Tuning…</b><small>${esc(cur.clean || cleanName(cur.name))}</small>` : `<b>Nothing playing</b><small>${WEB && !QB ? 'Pick a channel to watch it here' : 'Press OK on a channel to watch it here'}</small>`;
-    if (!c) { cap.innerHTML = ''; return; }
+    const prev = cur ? `<b>Tuning…</b><small>${esc(cur.clean || cleanName(cur.name))}</small>` : `<b>Nothing playing</b><small>${WEB && !QB ? 'Pick a channel to watch it here' : 'Press OK on a channel to watch it here'}</small>`;
+    if (prev !== prevHtml) { prevHtml = prev; capPrev.innerHTML = prev; }
+    if (!c) { cap.innerHTML = ''; capHtml = ''; return; }
     const playingIt = !!cur && (c === cur || c.id === cur.id);
     const list = T().guide.programmes(c); // schedules a load when it isn't known yet
     const now = Date.now();
@@ -2071,7 +2109,8 @@ function initTV() {
       parts.push(`<ol class="cap-sched">${rows.join('')}</ol>`);
     } else if (!list) parts.push('<small class="dim">Loading the schedule…</small>');
     else parts.push('<small class="dim">No programme guide for this channel</small>');
-    cap.innerHTML = parts.join('');
+    const out = parts.join('');
+    if (out !== capHtml) { capHtml = out; cap.innerHTML = out; } // the 2 s refresh mostly finds nothing new: leave the page alone
   }
   setInterval(() => { if (html.classList.contains('guide-mode')) paintCap(); }, 2000); // guide data arrives late, programmes change
   // ---------- The picture while you browse ----------
@@ -2262,11 +2301,15 @@ function initTV() {
   }, 1000);
   // While the guide is still arriving the kinds and their counts change under you. Update the left column in place
   // (keeping focus), and rebuild the list only if you are not in it.
-  let nowSig = '';
+  let nowSig = '', nowSettled = false;
   setInterval(() => {
     if (!isOpen.home() || tab !== 'live' || view !== 'now') return;
-    computeNow(true);
+    // Once the guide is in, what's on only changes as programmes end: look again every 30 s, not every 1.5 s (going
+    // through every channel took a noticeable slice of a Chromecast's time, under your key presses)
     const pr = T().guide.progress();
+    if (pr.state === 'ready' && nowSettled && Date.now() - nowAt < 30000) return;
+    nowSettled = pr.state === 'ready';
+    computeNow(true);
     // The default view is On now; if the guide finished loading and holds nothing, Channels is the useful one.
     const gd = T().guide;
     if (!viewChosen && pr.state === 'ready' && !nowData.length && (gd.bulkState !== 'none' || gd.xmltvState !== 'none')) {
@@ -2304,14 +2347,20 @@ function initTV() {
   // (Settings → Content filter on the phone, default "VOD | EN*, VOD | IMDB TOP 500") is loaded and merged, and the
   // part of each folder's name after the pattern ("VOD | EN Action" → "Action") becomes a filter chip. Same layout
   // as the films in On now; OK opens the title's page; Back returns to the same tile.
-  let vodTabTimer = 0, vodKind = 'movie', vodSeq = 0, vodFocusI = 0, vodRestore = null, vodReturn = false;
+  let vodKind = 'movie', vodSeq = 0, vodFocusI = 0, vodRestore = null, vodReturn = false;
   let vodItems = [], vodTags = new Map(); // what the grid is showing from, and each title's folder labels
   let vodAlias = new Map(); // id of a copy that was folded into another listing of the same title → the id that was kept
   // The same film or show is often listed in several folders, in several qualities, or twice with different ids
+  // (Parsing a title is slow next to everything else here, and a library has tens of thousands: keep each one's key.)
+  const vodKeys = new WeakMap();
   const vodKey = (it) => {
+    let k = vodKeys.get(it);
+    if (k !== undefined) return k;
     const { title, year } = T().vod.title(it);
     const t = String(title || it.name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
-    return t ? `${t}|${it.year || year || ''}` : `id:${it.id}`;
+    k = t ? `${t}|${it.year || year || ''}` : `id:${it.id}`;
+    vodKeys.set(it, k);
+    return k;
   };
   const vodDedupe = (list) => { const seen = new Set(); return list.filter((x) => { const k = vodKey(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
   const vodIndex = {}; // kind → { sig, items, tags: Map(id → Set(label)), done, total, state }
@@ -3323,7 +3372,7 @@ function initTV() {
       if (key === 'ArrowLeft') tabs[Math.max(0, i - 1)].focus();
       else if (key === 'ArrowRight') tabs[Math.min(tabs.length - 1, i + 1)].focus();
       else if (key === 'ArrowDown') {
-        if (t.dataset.tab === 'movie' || t.dataset.tab === 'series') goTab(t.dataset.tab);
+        if (tabPending) flushTab(); // ▼ straight away: open the page now
         commitView();
         if (t.dataset.tab === 'phone' && tab === 'phone') chipsEl.querySelector('.tvh-chip.on')?.focus(); // Settings: the sections first
         else focusFirstInBody();
