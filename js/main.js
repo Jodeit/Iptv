@@ -957,8 +957,7 @@ function markBlocked(url) {
 const canRemux = (url) => /\.mkv(\?|$)/i.test(url) && !!(window.ManagedMediaSource || window.MediaSource);
 
 function streamCandidates(ch, sourceUrl = state.source?.url, { dupes = true } = {}) {
-  // HLS first: it's what Xtream web players use, works with hls.js everywhere, and uses
-  // short requests instead of one long TS connection that counts against account limits.
+  // Xtream live channels also have .m3u8 and .ts addresses; which goes first is decided below.
   const xt = sourceUrl && parseXtream(sourceUrl);
   const kind = kindOf(ch);
   // Movies/episodes: some panels also serve an HLS version, which every browser can play.
@@ -966,7 +965,13 @@ function streamCandidates(ch, sourceUrl = state.source?.url, { dupes = true } = 
     : xt && (kind === 'movie' || kind === 'episode') && !canRemux(ch.url) ? [ch.url.replace(/\.\w+$/, '.m3u8')].filter((u) => u !== ch.url) : []);
   // Copies of the same station that were merged into this one (other folders, other qualities): last resorts.
   const dupeUrls = dupes ? (ch.dupes || []).map((d) => d.url).filter((u) => u !== ch.url) : [];
-  const urls = [...[ch.url, ...own].sort((a, b) => isHls(b) - isHls(a)), ...dupeUrls];
+  // Live: the plain stream first wherever mpegts.js can play it (Chrome, the TV, Quest Browser). It shows a picture as
+  // soon as the first bytes arrive, where HLS waits for a whole segment, and some panels' .m3u8 never answers through
+  // the proxy: the playback log had first pictures taking 42 s on the TV (15 s waiting on the .m3u8 with hls.js, 15 s
+  // more with the built-in player) against 1 to 3 s for the plain stream. HLS stays first where mpegts.js can't run
+  // (iPhone, iPad). Whatever works is remembered per provider (js/stream.js), so this only decides the first try.
+  const tsFirst = kind === 'live' && !!window.mpegts?.getFeatureList?.().mseLivePlayback;
+  const urls = [...[ch.url, ...own].sort((a, b) => (tsFirst ? isHls(a) - isHls(b) : isHls(b) - isHls(a))), ...dupeUrls];
   const direct = urls.filter((u) => !isMixed(u)).map((u) => ({ src: u, hint: u }));
   const via = urls.map((u) => ({ src: proxied(u), hint: u, label: 'proxy' }));
   switch (proxyPlan(ch.url)) {
@@ -2248,7 +2253,8 @@ for (const id of ['cfOn', 'cfLive', 'cfVod', 'cfUntagged', 'cfMarket', 'cfLocalO
 syncFilterForm();
 
 // ---------- Profile tab ----------
-const initial = (name) => (name || '?').trim().charAt(0).toUpperCase() || '?';
+// A declaration (hoisted): a profile update during start-up can draw the Profile tab before this line has run
+function initial(name) { return (name || '?').trim().charAt(0).toUpperCase() || '?'; }
 let pairTimer = 0;
 
 function renderProfiles() {
