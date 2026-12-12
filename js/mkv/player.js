@@ -49,6 +49,25 @@ export class MkvPlayer {
     return new ByteReader(res.body, from);
   }
 
+  // open(), retried for a few seconds when the provider says no for now. Accounts that allow one connection at a time
+  // refuse (401) or cut a request that arrives before the previous one has been let go, which every jump and every
+  // dropped download does: the log showed fast-forward ending the episode that way.
+  async openRetry(from, why, stale = () => false) {
+    const waits = [0, 1000, 2000, 3000, 4000];
+    for (let i = 0; ; i++) {
+      if (waits[i]) await sleep(waits[i]);
+      if (this.dead) throw new Error('closed');
+      if (stale()) return null; // a newer jump came in while waiting: that one goes instead
+      try {
+        return await this.open(from);
+      } catch (err) {
+        const busy = /HTTP (401|403|429|5\d\d)|Failed to fetch|NetworkError|network|load failed/i.test(err.message);
+        if (!busy || i + 1 >= waits.length) throw err;
+        this.onLog(`MKV: ${why}: ${err.message}, asking again in ${waits[i + 1] / 1000} s`);
+      }
+    }
+  }
+
   // Resolves once the first media is buffered (so the caller can call play()).
   async start() {
     const MS = window.ManagedMediaSource || window.MediaSource;
@@ -124,11 +143,23 @@ export class MkvPlayer {
       while (!this.dead && this.seekTo === null && this.ahead() > this.maxAhead) await sleep(400);
       if (this.dead || this.seekTo !== null) continue;
       let c;
+      const at = this.r.pos;
       try {
         c = await this.demux.readCluster(this.r);
       } catch (err) {
         if (this.dead || this.seekTo !== null) continue;
-        throw err;
+        // The download was cut off part-way (the provider dropped it, or the network blinked): carry on from the
+        // cluster that was being read, a few times a minute, instead of restarting the whole episode
+        const now = Date.now();
+        this.resumes = (this.resumes || []).filter((t) => now - t < 60000);
+        if (this.resumes.length >= 3) throw err;
+        this.resumes.push(now);
+        this.onLog(`MKV: download cut off at ${Math.round(at / 1048576)} MB (${err.message}); picking up from there`);
+        this.r?.cancel();
+        this.r = await this.openRetry(Math.max(0, at - 16), 'picking up');
+        this.demux.pending = null;
+        await resyncToCluster(this.r);
+        continue;
       }
       if (!c) {
         await this.finish();
@@ -239,9 +270,14 @@ export class MkvPlayer {
   }
 
   async doSeek() {
-    const t = this.seekTo;
+    // Pressing ⏩ several times in a row: go once, to where the presses end up, not once per press (each jump is a
+    // new request, and one-connection accounts refuse a request that follows another too closely)
+    let t;
+    do { t = this.seekTo; await sleep(450); } while (!this.dead && this.seekTo !== t);
+    if (this.dead) return;
     this.seekTo = null;
     if (!this.demux.cues.length) await this.loadCues();
+    if (this.seekTo !== null) return; // moved again while the index loaded
     const target = Math.max(0, t - this.remux.shiftSec);
     let pos = this.demux.cueFor(target)?.pos;
     if (pos === undefined) {
@@ -256,7 +292,9 @@ export class MkvPlayer {
     }
     this.remux.reset();
     this.transcoder?.reset(); // the next audio does not follow what was converted last
-    this.r = await this.open(this.demux.segmentStart + pos);
+    const r = await this.openRetry(this.demux.segmentStart + pos, 'jumping', () => this.seekTo !== null);
+    if (!r) return;
+    this.r = r;
     this.demux.pending = null;
     if (!this.demux.cues.length) await resyncToCluster(this.r);
     this.onLog(`MKV: jumped to ${fmt(t)} (file position ${Math.round((this.demux.segmentStart + pos) / 1048576)} MB)`);
@@ -266,7 +304,7 @@ export class MkvPlayer {
     const rel = this.demux.seek[ID.Cues];
     if (rel === undefined || !this.rangeOK) return;
     try {
-      const r = await this.open(this.demux.segmentStart + rel);
+      const r = await this.openRetry(this.demux.segmentStart + rel, 'reading the seek index');
       const h = await r.header();
       if (h?.id === ID.Cues) this.demux.parseCues(await r.read(h.size));
       r.cancel();

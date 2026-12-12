@@ -2011,7 +2011,8 @@ function step(dir) {
 
 function togglePlay() {
   if (!state.current) { if (state.filtered[0]) play(state.filtered[0]); return; }
-  if (castCtl.connected) { castCtl.playOrPause(); return; } // this page is the TV's remote
+  // This page is the TV's remote, unless the picture is playing here (a session Chrome joined in the background)
+  if (castCtl.connected && !(video.readyState >= 2 && (video.currentSrc || video.src))) { castCtl.playOrPause(); return; }
   if (video.paused) video.play().catch(() => {}); else video.pause();
 }
 

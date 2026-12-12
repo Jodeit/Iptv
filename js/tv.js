@@ -374,6 +374,8 @@ function initTV() {
   // here, with a bar at the bottom for what is on, play/pause, channel or skip, the TV's volume, and stop casting.
   // Both have the same surface in js/main.js (o3xr.tv.cast and o3xr.tv.airplay); rc() is whichever one is playing.
   const rc = () => [T()?.cast, T()?.airplay].find((r) => r?.state() === 'connected');
+  // A picture is playing on this page itself (so the play and skip buttons, and the remote bar, are about it)
+  const localPicture = () => { const v = T()?.video; return !!v && !!O()?.state.current && !!(v.currentSrc || v.src) && v.readyState >= 2 && !v.ended && !v.webkitCurrentPlaybackTargetIsWireless; };
   const casting = () => !!rc();
   const castBar = el('div', 'cast-bar hidden');
   castBar.innerHTML = '<img class="cb-logo" alt="" referrerpolicy="no-referrer"><div class="cb-main"><small class="cb-dev"></small><b class="cb-name"></b><small class="cb-now"></small></div>'
@@ -383,7 +385,7 @@ function initTV() {
   document.body.append(castBar);
   const setBtn = (a, label, aria) => { const b = castBar.querySelector(`[data-a="${a}"]`); b.textContent = label; b.setAttribute('aria-label', aria); b.title = aria; };
   function paintCastBar() {
-    const cast = rc(), on = WEB && !!cast;
+    const cast = rc(), on = WEB && !!cast && !localPicture();
     castBar.classList.toggle('hidden', !on);
     html.classList.toggle('cast-remote', on);
     if (!on) return;
@@ -2928,8 +2930,10 @@ function initTV() {
   let epsData = null, epsSeason = 0, epsFocusNow = false; // the episode chooser
   const seekRange = () => { const v = T().video; return v.seekable?.length ? [v.seekable.start(0), v.seekable.end(v.seekable.length - 1)] : null; };
   function seekBy(seconds) {
-    if (T().cast?.state() === 'connected') { T().cast.seekBy(seconds); return; } // steering the TV
     const v = T().video;
+    // Steering the TV only when the picture really is there and not here: a Chromecast session can be joined in the
+    // background (Chrome rejoins the last one) while this page plays, and ⏩ then went to whatever the TV had loaded
+    if (T().cast?.state() === 'connected' && !localPicture()) { T().cast.seekBy(seconds); return; }
     const current = O().state.current;
     const live = !!current && kindOf(current) === 'live';
     const range = live ? seekRange() : null;
