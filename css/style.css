@@ -2128,3 +2128,28 @@ html.theme-dark .tvd-like:focus .pc { border-color: #fff; box-shadow: 0 0 0 3px 
 .tvh-lists .pl-row .pl-health.ok { color: #4caf5f; }
 .tvh-lists .pl-row .pl-health.bad { color: #e0604f; opacity: 1; font-weight: 600; }
 .tvh-lists .pl-row .pl-health.dim { opacity: .6; }
+
+/* ---------- Pause screen: a paused film or show shows what it is and who's in it (v0.47) ---------- */
+/* The Tuner view draws its own control bar; the plain player's bar under it doubled up (and fought it for clicks) */
+html.tv .flat-controls { display: none !important; }
+.tv-pause { position: fixed; inset: 0; z-index: 94; pointer-events: none; display: flex; align-items: flex-start;
+  background: linear-gradient(90deg, rgba(0,0,0,.86) 0%, rgba(0,0,0,.66) 38%, rgba(0,0,0,.12) 70%, rgba(0,0,0,0) 100%);
+  animation: tvp-in .35s ease both; }
+.tv-pause.hidden { display: none; }
+@keyframes tvp-in { from { opacity: 0; } to { opacity: 1; } }
+.tvp-body { max-width: min(52vw, 760px); padding: 64px 56px 0; display: grid; gap: 8px; color: #f3f1ec; text-shadow: 0 2px 10px rgba(0,0,0,.5); }
+.tvp-kicker { font-size: 14px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--gold, #f1c26b); }
+.tvp-body h1 { margin: 0; font-size: 40px; line-height: 1.05; font-weight: 800; }
+.tvp-sub { font-size: 20px; font-weight: 600; color: #e6e2d8; }
+.tvp-meta { font-size: 15px; color: #b9b4a8; }
+.tvp-plot { margin: 4px 0 0; font-size: 17px; line-height: 1.45; color: #dcd8ce; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.tvp-cast { display: flex; gap: 12px; margin-top: 12px; }
+.tvp-person { width: 84px; display: grid; justify-items: center; gap: 2px; text-align: center; }
+.tvp-person .ph { width: 58px; height: 58px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: rgba(255,255,255,.12); margin-bottom: 4px; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
+.tvp-person .ph img { width: 100%; height: 100%; object-fit: cover; }
+.tvp-person .ph em { font-style: normal; font-weight: 800; font-size: 19px; color: #e6e2d8; }
+.tvp-person b { font-size: 13px; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tvp-person small { font-size: 12px; color: #b9b4a8; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* With the control bar open the card keeps clear of it */
+html.tv-web .tvp-body { padding-top: 84px; }
+@media (max-height: 560px) { .tvp-body { padding-top: 40px; } .tvp-body h1 { font-size: 32px; } .tvp-plot { -webkit-line-clamp: 3; } }

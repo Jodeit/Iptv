@@ -2872,9 +2872,54 @@ function initTV() {
   // A small tag while the picture is paused with no other overlay.
   const pausedTag = el('div', 'tv-paused hidden', 'Paused · OK to play · ▲ controls');
   document.body.append(pausedTag);
+  // A paused film or show gets a pause screen instead: the picture dims on the left, with what you're watching, its
+  // plot and the cast (TMDB photos, else the provider's names). It stays up with the control bar open, and steps
+  // aside for the Audio, Captions, Episodes and Info lists.
+  const pauseCard = el('div', 'tv-pause hidden');
+  document.body.append(pauseCard);
+  let pauseFor = '', pauseInfo = null;
+  function paintPause(c) {
+    const { title, sub } = playLabels(c);
+    const i = pauseInfo || {};
+    const cast = i.cast?.length ? i.cast : String(i.names || '').split(',').map((x) => x.trim()).filter((x) => x && x !== 'N/A').slice(0, 8).map((name) => ({ name }));
+    const initials = (n) => esc(n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase());
+    const meta = [!String(title).includes(String(i.year)) && i.year, i.genre].filter(Boolean).map(esc).join(' · ');
+    pauseCard.innerHTML = `<div class="tvp-body">
+      <small class="tvp-kicker">Paused</small>
+      <h1>${esc(title)}</h1>
+      ${sub ? `<div class="tvp-sub">${esc(sub)}</div>` : ''}
+      ${meta ? `<div class="tvp-meta">${meta}</div>` : ''}
+      ${i.plot ? `<p class="tvp-plot">${esc(i.plot)}</p>` : ''}
+      ${cast.length ? `<div class="tvp-cast">${cast.slice(0, 6).map((p) => `<div class="tvp-person"><span class="ph">${p.photo ? `<img alt="" src="${esc(p.photo)}" referrerpolicy="no-referrer">` : `<em>${initials(p.name)}</em>`}</span><b>${esc(p.name)}</b>${p.role ? `<small>${esc(p.role)}</small>` : ''}</div>`).join('')}</div>` : ''}
+    </div>`;
+    for (const img of pauseCard.querySelectorAll('img')) img.onerror = () => img.remove();
+  }
+  // What the pause screen says about a title: plot, year, genre and cast, looked up once per title
+  function loadPause(c) {
+    pauseFor = c.id; pauseInfo = { plot: c.plot || '', names: c.cast || '' };
+    paintPause(c);
+    const ep = c.kind === 'episode';
+    // A show's cast belongs to the show: look it up by the show's name (TMDB search), or its TMDB id if we have it
+    const showName = ep ? (c.seriesName || playLabels(c).title) : '';
+    const subject = ep ? (T().vod.show?.(c.seriesId) || { kind: 'series', id: `xtream-series:${c.seriesId}`, seriesId: c.seriesId, name: showName }) : c;
+    const mine = () => pauseFor === c.id;
+    T().vod.details?.(ep ? subject : c).then((d) => {
+      if (!mine()) return;
+      const info = d && !Array.isArray(d) ? d : subject; // a show's details land on the show itself
+      pauseInfo = { ...pauseInfo, plot: pauseInfo.plot || info.plot || subject.plot || '', names: pauseInfo.names || info.cast || subject.cast || '', year: c.year || info.year || T().vod.title(subject).year || '', genre: info.genre || subject.genre || '' };
+      paintPause(c);
+      return T().vod.cast?.(subject, ep ? { tmdb: subject.tmdb, genre: subject.genre } : info);
+    }).then((cast) => { if (mine() && cast?.length) { pauseInfo = { ...pauseInfo, cast }; paintPause(c); } }).catch(() => {});
+  }
   setInterval(() => {
-    const v = T()?.video, c = O()?.state.current;
-    pausedTag.classList.toggle('hidden', !(v && c && v.paused && v.readyState >= 2 && screen() === 'player'));
+    const v = T()?.video, c = O()?.state.current, sc = screen();
+    const paused = !!(v && c && v.paused && v.readyState >= 2);
+    const vod = paused && kindOf(c) !== 'live' && !rc();
+    const card = vod && (sc === 'player' || (sc === 'controls' && !controlsMenu));
+    if (card && pauseFor !== c.id) loadPause(c);
+    pauseCard.classList.toggle('hidden', !card);
+    html.classList.toggle('pause-card', card);
+    pausedTag.classList.toggle('hidden', !(paused && sc === 'player' && !card));
   }, 400);
 
   // ---------- Player controls ----------

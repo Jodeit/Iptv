@@ -2778,6 +2778,11 @@ window.o3xr = {
         const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
         return ref ? (await similar.credits(ref)).map((c) => ({ ...c, photo: c.photo ? `${TMDB_IMG}w185${c.photo}` : '' })) : [];
       },
+      // The show an episode belongs to, as the Shows tab lists it (its cast, genre and TMDB id), or null if not loaded
+      show: (seriesId) => {
+        for (const list of state.xlib?.items.series.values() || []) { const hit = list.find((x) => String(x.seriesId) === String(seriesId)); if (hit) return hit; }
+        return null;
+      },
       // "More like this" for a title page: TMDB's picks you have, else the same genre or folder in your library
       moreLike: (item, details = {}, onProgress) => moreLike(item, details, onProgress, { local: true }),
       trendingRanks: (kind, items) => trendingRanks(kind, items),
