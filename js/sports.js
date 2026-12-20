@@ -171,7 +171,8 @@ export function want(league) {
 }
 // Every league at once, for the scoreboard
 export const wantAll = () => { for (const l of new Set(LEAGUES.map((x) => x[1]))) want(l); };
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }); // made once (cheaper than toLocaleTimeString)
+const clock = (t) => CLOCK.format(t);
 let index = null; // network -> games: live now, later today, final, and (once asked for) tomorrow
 // "Today" runs until 3 am, so a late game is still tonight's
 const cutoff = () => { const d = new Date(); d.setHours(27, 0, 0, 0); return d.getTime(); };
@@ -209,9 +210,15 @@ export function wantTomorrow() {
 const sameDay = (t) => new Date(t).toDateString() === new Date().toDateString();
 const dayClock = (t) => (sameDay(t) ? clock(t) : `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clock(t)}`);
 // The scoreboard's name for a channel. Channels in an "ESPN PLUS" folder are ESPN+ feeds, not ESPN.
+// Kept per channel (keyed on what it is made of): the Live guide asks for every channel's games each time it opens.
+const chKeys = new WeakMap();
 const chKey = (ch) => {
+  const src = `${ch.net || ''}\u0001${ch.clean || ch.name || ''}\u0001${ch.group || ''}`;
+  const had = typeof ch === 'object' && ch ? chKeys.get(ch) : null;
+  if (had && had.src === src) return had.k;
   let k = ch.net ? net(ch.net) : net(ch.clean || ch.name);
   if (/\bPLUS\b|\+/i.test(String(ch.group || '')) && !k.endsWith('plus')) k += 'plus';
+  if (typeof ch === 'object' && ch) chKeys.set(ch, { src, k });
   return k;
 };
 // Every game on today's boards (and tomorrow's once asked for), once each, in gamesFor's shape

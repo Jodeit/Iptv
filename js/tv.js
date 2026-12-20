@@ -20,6 +20,7 @@ import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
 import { TV_WALLS, TV_WALL_DEFAULT, hexToHsl, hslToHex, isDarkWall } from './tv-wall.js';
+import { byPopularity, networkKey, viewers } from './popular.js';
 import { installBackToMenu } from './back-nav.js';
 import { leftText, progressOf, scheduleFor, nearestCorner, nextCorner } from './schedule.js';
 
@@ -35,7 +36,10 @@ function initTV() {
   const P = () => O()?.profiles;
   const T = () => O()?.tv;
   const host = location.host;
-  const fmtClock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  // One formatter, made once: toLocaleTimeString with options builds a new one on every call, which is slow on a TV and
+  // the guide formats hundreds of times per key press
+  const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+  const fmtClock = (t) => CLOCK.format(t);
   const fmtDur = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return `${h ? h + ':' : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`; };
   const html = document.documentElement;
   const WEB = !!window.__tunerWeb; // Tuner view in a browser (iPhone, iPad): touch instead of a remote
@@ -58,6 +62,18 @@ function initTV() {
   const home = el('div', 'tv-home hidden');
   home.id = 'tvHome';
   home.innerHTML = '<div class="tvh-panel"><div class="tvh-tabs"></div><div class="tvh-main"><div class="tvh-chips"></div><div class="tvh-body"></div></div><div class="tvh-info hidden"></div></div>';
+  // TV: one line across the top of every tab, the wordmark in the left corner, the clock in the right, and the menu
+  // floating between them as a small pill that opens up when you go to it (mtivi-style)
+  if (!WEB) {
+    const top = el('div', 'tvh-topbar', '<img class="tvh-mark" src="img/wordmark.svg" alt="Tuner"><span class="tvh-clock"><b></b><small></small></span>');
+    home.prepend(top);
+    const tick = () => {
+      const now = new Date();
+      top.querySelector('b').textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      top.querySelector('small').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    };
+    tick(); setInterval(tick, 15000);
+  }
   const setup = el('div', 'tv-setup hidden');
   setup.id = 'tvSetup';
   setup.innerHTML = '<div class="tvs-card"><div id="tvsBody"></div><div class="tvs-actions"><button id="tvsSkip" class="btn ghost">Skip for now</button></div><div class="tvs-ver">Tuner ' + VERSION + '</div></div>';
@@ -84,7 +100,7 @@ function initTV() {
   const FAV = '\u0000fav';
   let searchQuery = '', searchSubmitted = false, searchPending = [], searchErrors = [], searchProgress = '';
   let searchResults = [], searchRestoreI = null, searchRun = 0, searchCatalogSig = '';
-  let searchPools = new Map(), searchLoads = new Map(), searchRowsEl = null, searchInputTimer = 0;
+  let searchPools = new Map(), searchLoads = new Map(), searchRowsEl = null, searchInputTimer = 0, searchAutoTimer = 0;
   const emptySearchPool = [];
   let searchIndex = null, searchIndexSignature = '', searchIndexMoviePool = null, searchIndexSeriesPool = null;
   let searchIndexMovieCategories = '', searchIndexSeriesCategories = '';
@@ -110,8 +126,49 @@ function initTV() {
     searchLoads.set(kind, request);
     return request;
   }
+  // Search is ready before you type: the full movie and show lists load (from the saved copy when there is one)
+  // and the index is built in idle time. On the TV with something playing that waits for the Search tab, so the
+  // download never competes with the picture.
+  let warmSig = '', warmTimer = 0;
+  function warmSearch(now = false) {
+    const sig = searchSignature();
+    if (!sig || sig === warmSig) return;
+    if (!now && !WEB && O().state.current) return;
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 50));
+      idle(async () => {
+        if (searchSignature() !== sig || warmSig === sig) return;
+        const kinds = ['movie', 'series'].filter((k) => T().hasKind(k));
+        if (!kinds.length && !liveAll().length) return; // the playlist is still arriving
+        warmSig = sig;
+        for (const kind of kinds) {
+          try { await searchPool(kind); } catch { warmSig = ''; return; } // try again next time
+          if (searchSignature() !== sig) return;
+        }
+        idle(() => { ensureSearchIndex(); if (tab === 'search' && searchQuery.trim()) drawSearchResults(); });
+      });
+    }, now ? 0 : 4000);
+  }
   function matchingSearchResults(query) {
     if (!normalizeSearchText(query)) return [];
+    const indexBuildMs = ensureSearchIndex();
+    const started = performance.now();
+    searchResults = searchIndex.search(query).map(({ item }) => item);
+    const durationMs = Math.round(performance.now() - started);
+    if (durationMs + indexBuildMs >= 150) {
+      logEvent('perf', 'TV search filter', {
+        durationMs,
+        indexBuildMs,
+        catalogSize: searchIndex.size,
+        resultCount: searchResults.length,
+        queryLength: String(query).length,
+      }, { dedupe: false });
+    }
+    return searchResults;
+  }
+  function ensureSearchIndex() {
+    resetSearchCatalogs();
     const moviePool = searchPools.get('movie') || emptySearchPool;
     const seriesPool = searchPools.get('series') || emptySearchPool;
     const movieSelection = vodCategorySelection('movie');
@@ -142,19 +199,7 @@ function initTV() {
       searchIndexMovieCategories = movieCategorySignature;
       searchIndexSeriesCategories = seriesCategorySignature;
     }
-    const started = performance.now();
-    searchResults = searchIndex.search(query).map(({ item }) => item);
-    const durationMs = Math.round(performance.now() - started);
-    if (durationMs + indexBuildMs >= 150) {
-      logEvent('perf', 'TV search filter', {
-        durationMs,
-        indexBuildMs,
-        catalogSize: searchIndex.size,
-        resultCount: searchResults.length,
-        queryLength: String(query).length,
-      }, { dedupe: false });
-    }
-    return searchResults;
+    return indexBuildMs;
   }
   // The Live tab toggles between provider channels and what's airing now (Sports, Movies, News…).
   // Remembered once you pick a view; until then On Now is the default when the provider has a guide.
@@ -176,16 +221,37 @@ function initTV() {
     if (view === 'now') {
       computeNow();
       if (genre === SCORES) return [...scoreData.map((x) => x.ch), dayBtn]; // the last tile asks for tomorrow
-      return nowData.filter((x) => !genre || x.genre === genre).map((x) => x.ch);
+      return liveSorted(nowData.filter((x) => !genre || x.genre === genre).map((x) => x.ch));
     }
     const all = liveAll();
-    if (group === FAV) return all.filter((c) => T().isFav(c.id));
-    return group ? all.filter((c) => c.group === group) : all;
+    if (group === FAV) return liveSorted(all.filter((c) => T().isFav(c.id)));
+    return liveSorted(group ? all.filter((c) => c.group === group) : all);
   };
+  // Live order, picked with the Sort chip: most-watched networks first (published ratings, see popular.js), the
+  // playlist's own channel numbers, or A to Z
+  const LIVE_SORTS = [['popular', 'Popular'], ['number', 'Number'], ['az', 'A to Z']];
+  let liveSort = (() => { try { const v = localStorage.getItem('tvLiveSort'); if (LIVE_SORTS.some(([k]) => k === v)) return v; } catch { /* fine */ } return 'popular'; })();
+  // Sorting every channel is slow on a TV, so the whole list is sorted once per library and sort, and a group or the
+  // guide's picks are taken from it in that order
+  let sortedOf = { all: null, sort: '', out: [] };
+  function liveSorted(list) {
+    if (liveSort === 'number') return list;
+    const all = liveAll();
+    if (sortedOf.all !== all || sortedOf.sort !== liveSort) sortedOf = { all, sort: liveSort, out: sortBy(all) };
+    if (list === all) return sortedOf.out;
+    if (list.length < 400) return sortBy(list);
+    const keep = new Set(list);
+    return sortedOf.out.filter((c) => keep.has(c));
+  }
+  function sortBy(list) {
+    const name = (c) => (c.clean || c.name || '').toLowerCase();
+    return liveSort === 'az' ? [...list].sort((a, b) => name(a).localeCompare(name(b))) : byPopularity(list);
+  }
   // ---------- What's on now ----------
   // Every live channel that has a current programme, tagged with its kind. Rebuilt on demand and every few
   // seconds while the guide is still arriving; classification is a handful of regexes per channel.
   let nowData = [], nowMap = new Map(), nowAt = 0;
+  const genreMemo = new WeakMap(); // programme → { ch, genre }
   function computeNow(force = false) {
     if (!force && Date.now() - nowAt < 2500) return;
     nowAt = Date.now();
@@ -193,7 +259,10 @@ function initTV() {
     for (const ch of liveAll()) {
       const nn = g.peek(ch, t);
       if (!nn?.now) continue;
-      const genre = genreOf(nn.now, ch).genre;
+      // Classifying is a dozen regexes per programme: remember it per programme, so opening Live again is cheap
+      let gm = genreMemo.get(nn.now);
+      if (!gm || gm.ch !== ch) genreMemo.set(nn.now, gm = { ch, genre: genreOf(nn.now, ch).genre });
+      const genre = gm.genre;
       const x = { ch, p: nn.now, nx: nn.next, genre };
       if (genre === 'Sports') { sports.want(sports.leagueOf(nn.now)); x.sp = sports.match(ch, nn.now); }
       out.push(x);
@@ -305,6 +374,8 @@ function initTV() {
   // here, with a bar at the bottom for what is on, play/pause, channel or skip, the TV's volume, and stop casting.
   // Both have the same surface in js/main.js (o3xr.tv.cast and o3xr.tv.airplay); rc() is whichever one is playing.
   const rc = () => [T()?.cast, T()?.airplay].find((r) => r?.state() === 'connected');
+  // A picture is playing on this page itself (so the play and skip buttons, and the remote bar, are about it)
+  const localPicture = () => { const v = T()?.video; return !!v && !!O()?.state.current && !!(v.currentSrc || v.src) && v.readyState >= 2 && !v.ended && !v.webkitCurrentPlaybackTargetIsWireless; };
   const casting = () => !!rc();
   const castBar = el('div', 'cast-bar hidden');
   castBar.innerHTML = '<img class="cb-logo" alt="" referrerpolicy="no-referrer"><div class="cb-main"><small class="cb-dev"></small><b class="cb-name"></b><small class="cb-now"></small></div>'
@@ -314,7 +385,7 @@ function initTV() {
   document.body.append(castBar);
   const setBtn = (a, label, aria) => { const b = castBar.querySelector(`[data-a="${a}"]`); b.textContent = label; b.setAttribute('aria-label', aria); b.title = aria; };
   function paintCastBar() {
-    const cast = rc(), on = WEB && !!cast;
+    const cast = rc(), on = WEB && !!cast && !localPicture();
     castBar.classList.toggle('hidden', !on);
     html.classList.toggle('cast-remote', on);
     if (!on) return;
@@ -356,6 +427,7 @@ function initTV() {
     if (WEB && casting()) { T().play(ch._real || ch); markRowsPlaying(); return; }
     // The three-pane guide: the first press plays the channel in the window, a second press on it goes full screen
     const real = ch._real || ch, cur = O().state.current;
+    rememberLaunch(real);
     const same = !!cur && (cur === real || cur.id === real.id) && html.classList.contains('tv-picture'); // already on screen (a stalled one is tuned again)
     if (guideOn() && kindOf(real) === 'live' && !same) {
       T().play(real);
@@ -458,19 +530,36 @@ function initTV() {
   // the bottom. ▲▼ move (nothing is tuned until OK), OK watches it with the list still open, ▶ opens the full
   // guide, ◀ or Back closes. It closes by itself after a few idle seconds.
   let zapList = [], zapI = 0, zapTimer = 0;
+  // The list a channel was started from on Home (a category, sorted as it was), so ▼ and channel up / down over the
+  // picture go through that same list in the same order rather than the provider's folder
+  let launch = null;
+  function rememberLaunch(real) {
+    if (tab !== 'live' || kindOf(real) !== 'live') return;
+    const seen = new Set(), list = [];
+    for (const c of listCache) { const r = c?._real || c; if (r && kindOf(r) === 'live' && !seen.has(r.id)) { seen.add(r.id); list.push(r); } }
+    if (!list.some((c) => c.id === real.id)) return;
+    const cat = chipsEl.querySelector('.tvh-chip.on:not(.mode) .nm')?.textContent?.trim() || 'All channels';
+    const sortName = liveSort === 'number' ? '' : LIVE_SORTS.find(([k]) => k === liveSort)?.[1];
+    launch = { list, label: sortName ? `${cat} · ${sortName}` : cat };
+  }
   const zapOpen = () => !zap.classList.contains('hidden');
   const zapIdle = () => { clearTimeout(zapTimer); zapTimer = setTimeout(closeZap, 9000); };
   function openZap(step = 0) {
     const cur = O()?.state.current;
     if (!cur || kindOf(cur) !== 'live') return false;
     const all = liveAll();
-    zapList = cur.group ? all.filter((c) => c.group === cur.group) : all;
-    let i = zapList.indexOf(cur);
-    if (i < 0) { zapList = all; i = Math.max(0, all.findIndex((c) => c.id === cur.id)); }
+    let head;
+    let i = launch ? launch.list.findIndex((c) => c === cur || c.id === cur.id) : -1;
+    if (i >= 0) { zapList = launch.list; head = launch.label; } else {
+      zapList = cur.group ? all.filter((c) => c.group === cur.group) : all;
+      head = cur.group ? cleanName(cur.group) : 'All channels';
+      i = zapList.indexOf(cur);
+      if (i < 0) { zapList = all; head = 'All channels'; i = Math.max(0, all.findIndex((c) => c.id === cur.id)); }
+    }
     if (!zapList.length) return false;
     zapI = (i + step + zapList.length) % zapList.length;
-    zap.querySelector('.zap-head').textContent = cur.group ? cleanName(cur.group) : 'All channels';
-    zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   ▶ guide';
+    zap.querySelector('.zap-head').textContent = head;
+    zap.querySelector('.zap-foot').textContent = QB ? 'Stick ▲▼ to move · trigger to watch' : WEB && !QB ? '' : '▲▼ move   OK watch   hold OK ★   ▶ guide';
     zap.classList.remove('hidden');
     html.classList.add('zap-open');
     paintZap();
@@ -589,7 +678,9 @@ function initTV() {
   // paused picture. While watching, a small "Update ready" note is all you get.
   const WATCH = ['index.html', 'css/style.css', 'js/main.js', 'js/tv.js', 'js/profiles.js', 'js/version.js', 'js/filter.js'];
   const TUNE = window.__TV_TEST || {}; // tests shorten these
-  const POLL_MS = TUNE.pollMs || 60 * 1000, IDLE_MS = TUNE.idleMs || 60 * 1000;
+  // Paused or nothing playing, an update installs once the remote has been still for a few seconds (not mid-press):
+  // the page comes back on the same tab with the same channel or film, and a paused film stays paused where it was.
+  const POLL_MS = TUNE.pollMs || 5 * 60 * 1000, IDLE_MS = TUNE.idleMs || 8 * 1000;
   let castIcon = null, castHooked = false, airplayIcon = null, airplayHooked = false;
   let verEl = null, latest = null, baseline = null, updateReady = false, lastKey = Date.now();
   const stamp = async (f) => {
@@ -605,17 +696,39 @@ function initTV() {
       verEl.textContent = updateReady ? `Update ${latest && latest !== VERSION ? `to ${latest} ` : ''}ready: press OK` : `Tuner ${VERSION}${window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : ''} ↻`;
     }
     osd.classList.toggle('update', updateReady);
+    const clock = home.querySelector('.tvh-clock');
+    if (clock) clock.dataset.upd = updateReady ? `Update${latest && latest !== VERSION ? ` ${latest}` : ''} installs when idle` : '';
   }
   const playing = () => { const v = T()?.video, c = O()?.state.current; return !!c && !v.paused && !v.ended; };
   function reloadForUpdate() {
-    // Never more than once in 10 minutes, in case the files look "changed" every time.
+    // Not twice in 10 minutes for the same thing, in case the files look "changed" every time (a stale cache). A
+    // newer version number is always worth it, so two releases a few minutes apart both arrive straight away.
     try {
-      const last = +sessionStorage.getItem('tvReloadAt') || 0;
-      if (Date.now() - last < 10 * 60 * 1000) return;
+      const last = +sessionStorage.getItem('tvReloadAt') || 0, target = latest && latest !== VERSION ? latest : '?';
+      if (Date.now() - last < 10 * 60 * 1000 && sessionStorage.getItem('tvReloadFor') === target) return;
       sessionStorage.setItem('tvReloadAt', String(Date.now()));
+      sessionStorage.setItem('tvReloadFor', target);
     } catch { /* no sessionStorage: reload anyway */ }
+    try { if (O()?.state.current && T()?.video?.paused) sessionStorage.setItem('tvReloadPaused', '1'); } catch { /* fine */ }
     location.reload();
   }
+  // Coming back from an update reload that happened on a paused picture: pause the resumed one as soon as it starts
+  try {
+    if (sessionStorage.getItem('tvReloadPaused')) {
+      sessionStorage.removeItem('tvReloadPaused');
+      // The resume can start more than once (straight away, then again when the playlist is in), so until the
+      // first key press, or for 20 s, any start is paused
+      const until = Date.now() + 20000, t0 = lastKey;
+      const hold = () => {
+        const v = T()?.video;
+        if (!v) return setTimeout(hold, 200);
+        const stop = () => { if (Date.now() < until && lastKey === t0) v.pause(); else v.removeEventListener('playing', stop); };
+        v.addEventListener('playing', stop);
+        if (!v.paused) stop();
+      };
+      hold();
+    }
+  } catch { /* fine */ }
   async function checkUpdate(reason = 'timer') {
     const now = await stamps();
     if (Object.values(now).every((v) => v === null)) return; // offline
@@ -631,11 +744,14 @@ function initTV() {
     if (reason === 'resume' || screen() === 'setup' || (!playing() && idle)) reloadForUpdate();
   }
   setInterval(() => checkUpdate('timer'), POLL_MS);
+  // Once an update is waiting, install it within seconds of the picture stopping, not at the next check
+  setInterval(() => { if (updateReady && !playing() && Date.now() - lastKey > IDLE_MS) reloadForUpdate(); }, 4000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate('resume'); });
   addEventListener('online', () => checkUpdate('timer'));
 
   // ---------- Home ----------
   function renderTabs() {
+    warmSearch();
     tabsEl.innerHTML = '';
     const defs = [];
     const canSearch = liveAll().length || T().hasKind('movie') || T().hasKind('series');
@@ -674,10 +790,14 @@ function initTV() {
       if (!airplayHooked) { airplayHooked = true; ap.onChange((st) => { if (airplayIcon) ap.paint(airplayIcon, st); onCastState(); }); ap.onRemote(paintCastBar); onCastState(); }
       tabsEl.append(c);
     }
+    // On the TV the tabs are a small pill of icons, with the name showing on the open one only (like mtivi's menu)
+    const TAB_ICON = { dash: HOME_ICON, live: ICONS.live, sports: ICONS.sports, movie: ICONS.movie, series: ICONS.series, phone: ICONS.gear };
     for (const [k, label] of defs) {
-      const b = el('button', 'tvh-tab', esc(label));
+      const b = el('button', 'tvh-tab', WEB ? esc(label) : `<span class="ti">${TAB_ICON[k] || ''}</span><span class="tl">${esc(label)}</span>`);
       b.dataset.tab = k;
+      if (!WEB) b.setAttribute('aria-label', label);
       b.onclick = () => {
+        cancelTab();
         goTab(k, k === 'live' && !liveTabFocusedFromElsewhere);
         liveTabFocusedFromElsewhere = false;
         commitView(); focusFirstInBody();
@@ -686,9 +806,8 @@ function initTV() {
       // passing over them does not fetch a category.
       b.onfocus = () => {
         liveTabFocusedFromElsewhere = k === 'live' && tab !== 'live';
-        clearTimeout(vodTabTimer);
-        if (k === 'movie' || k === 'series') vodTabTimer = setTimeout(() => { if (document.activeElement === b) goTab(k); }, 350);
-        else goTab(k);
+        if (tabNow() === k) { cancelTab(); markTabs(); return; } // already open (or back on it before the page changed)
+        queueTab(k, b);
       };
       tabsEl.append(b);
     }
@@ -698,10 +817,10 @@ function initTV() {
       s.dataset.tab = 'search';
       s.title = 'Search';
       s.setAttribute('aria-label', 'Search');
-      s.onclick = () => { goTab('search'); commitView(); focusFirstInBody(); }; // no focus-to-open: passing over it must not switch the view
+      s.onclick = () => { cancelTab(); goTab('search'); commitView(); focusFirstInBody(); }; // no focus-to-open: passing over it must not switch the view
       tabsEl.append(s);
     }
-    tabsEl.append(ver);
+    if (WEB) tabsEl.append(ver); // the TV says it by the clock instead, so the menu pill keeps its size
     markTabs();
   }
 
@@ -753,7 +872,44 @@ function initTV() {
     try { localStorage.setItem('tvView', view); } catch { /* fine */ }
   }
   // The selected Live tab toggles between the channel list and On Now when activated again.
+  // Switching tabs: the new page fades in with a short slide from the side you moved towards (transform and opacity
+  // only, so it stays smooth on a Chromecast)
+  const tabNow = () => (tab === 'vod' ? vodKind : tab);
+  function slideIn(from, to) {
+    const order = [...tabsEl.querySelectorAll('.tvh-tab')].map((b) => b.dataset.tab);
+    const a = order.indexOf(from), b = order.indexOf(to);
+    if (a < 0 || b < 0 || a === b) return;
+    // The Web Animations API restarts the slide without forcing a layout of the new page first (reading offsetWidth
+    // to restart a CSS animation did, twice, on every tab change)
+    if (REDUCED_MOTION.matches) return;
+    const dx = b > a ? 18 : -18;
+    for (const x of slideAnims) x.cancel();
+    slideAnims = [bodyEl, chipsEl].map((n) => n.animate?.([{ opacity: 0, transform: `translate3d(${dx}px, 0, 0)` }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'ease-out' })).filter(Boolean);
+  }
+  let slideAnims = [];
+  const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)');
+  // Moving along the tab bar: the highlight follows at once, and the page under it is built only once you stop on a tab
+  // (a short pause), so ◀ ▶ across several tabs doesn't build every page on the way. Movies and Shows wait a little
+  // longer, so passing over them does not fetch a category.
+  let tabTimer = 0, tabPending = null;
+  function queueTab(k, b) {
+    clearTimeout(tabTimer);
+    for (const x of tabsEl.querySelectorAll('.tvh-tab')) if (x.dataset.tab !== 'cast' && x.dataset.tab !== 'airplay') x.classList.toggle('on', x === b);
+    tabPending = k;
+    tabTimer = setTimeout(flushTab, k === 'movie' || k === 'series' ? 350 : 150);
+  }
+  function cancelTab() { clearTimeout(tabTimer); tabPending = null; }
+  function flushTab() {
+    const k = tabPending;
+    cancelTab();
+    if (k) goTab(k);
+  }
   function goTab(k, toggleLive = false) {
+    const from = tabNow();
+    goTabNow(k, toggleLive);
+    if (tabNow() !== from) slideIn(from, tabNow());
+  }
+  function goTabNow(k, toggleLive = false) {
     if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash' || k === 'sports') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
     if (k === 'search' || k === 'dash' || k === 'sports') {
       if (tab === k) { markTabs(); return; }
@@ -804,9 +960,11 @@ function initTV() {
   function renderChips() {
     chipsEl.innerHTML = '';
     chipsEl.classList.toggle('hidden', tab !== 'live' && tab !== 'vod' && tab !== 'phone');
-    if (tab === 'vod') { renderVodChips(); return; }
+    home.querySelector('.tvh-main').classList.toggle('float-chips', tab === 'live' || tab === 'vod'); // TV: filters float over the list
+    if (tab === 'vod') { renderVodChips(); settleDrawer(); return; }
     if (tab === 'phone') { renderSettingsChips(); return; }
     if (tab !== 'live') return;
+    settleDrawer();
     const add = (k, label, n, current, set) => {
       const b = el('button', `tvh-chip${k === current ? ' on' : ''}`, `<span class="nm">${esc(label)}</span><span class="n">${n}</span>`);
       b.dataset.key = k;
@@ -816,12 +974,25 @@ function initTV() {
       b.onfocus = () => { if (k !== current) { set(k); for (const x of chipsEl.querySelectorAll('.tvh-chip:not(.mode)')) x.classList.toggle('on', x === b); renderBody(false); } };
       chipsEl.append(b);
     };
+    const sortChip = () => {
+      const i = LIVE_SORTS.findIndex(([k]) => k === liveSort);
+      const b = el('button', 'tvh-chip mode', `<span class="nm">Sort</span><span class="n">${esc(LIVE_SORTS[i][1])}</span>`);
+      b.dataset.key = 'sort';
+      b.onclick = () => {
+        liveSort = LIVE_SORTS[(i + 1) % LIVE_SORTS.length][0];
+        try { localStorage.setItem('tvLiveSort', liveSort); } catch { /* fine */ }
+        renderChips(); renderBody(false); chipsEl.querySelector('.tvh-chip.mode[data-key="sort"]')?.focus();
+      };
+      chipsEl.append(b);
+    };
     if (view === 'now') {
       computeNow();
       const counts = nowCounts();
       chipsEl.append(el('div', 'tvh-gstatus', esc(guideStatus()))); // on top, where it is seen while the guide loads
+      sortChip();
       sports.wantAll();
-      if (scoreData.length) add(SCORES, '🏟 Scoreboard', scoreData.length, genre, (k) => { genre = k; });
+      // No Scoreboard here: the Sports tab is the place for games
+      if (genre === SCORES) genre = '';
       add('', 'Everything', nowData.length, genre, (k) => { genre = k; });
       for (const g of GENRES) if (counts.get(g)) add(g, g, counts.get(g), genre, (k) => { genre = k; });
       return;
@@ -830,6 +1001,7 @@ function initTV() {
     const gcounts = new Map();
     for (const c of all) gcounts.set(c.group, (gcounts.get(c.group) || 0) + 1);
     const favs = all.filter((c) => T().isFav(c.id)).length;
+    sortChip();
     add('', 'All', all.length, group, (k) => { group = k; });
     if (favs) add(FAV, '★ Favorites', favs, group, (k) => { group = k; });
     for (const g of groups().slice(0, 120)) add(g, g, gcounts.get(g), group, (k) => { group = k; });
@@ -956,7 +1128,10 @@ function initTV() {
     });
     shown += next.length;
   }
-  let holdFired = false, rowPressed = false;
+  let holdFired = false, rowPressed = false, zapPressed = false, zapHeld = false, holdTimer = 0;
+  // A held OK counts after 0.55 s even when the remote sends no repeats (Android TV's WebView often sends none for the
+  // centre button): the release clears the timer, so a tap never gets there.
+  const armHold = (fn) => { clearTimeout(holdTimer); holdTimer = setTimeout(fn, 550); };
 
   // The highlighted channel in full: name, group, what's on and what's next. Long provider names are cut off
   // in the list, so this is where you can always tell two similar channels apart.
@@ -979,11 +1154,26 @@ function initTV() {
   }
   // Moving right into the list tucks the category column away into a thin drawer; moving left reopens it.
   const mainEl = home.querySelector('.tvh-main');
-  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', (tab === 'live' || tab === 'vod') && bodyEl.contains(e.target)); });
+  // Live, Movies and Shows keep it tucked away unless you're in it: the list gets the room, and the filters don't fold
+  // up in front of you as the page opens
+  function drawerWanted(t) { return (tab === 'live' || tab === 'vod') && !chipsEl.contains(t); }
+  home.addEventListener('focusin', (e) => { mainEl.classList.toggle('drawer', drawerWanted(e.target)); paintFilterLabel(); });
+  // The folded filters show the category you're in (TV: a small pill on the top line)
+  function paintFilterLabel() {
+    const on = chipsEl.querySelector('.tvh-chip.on:not(.mode)');
+    chipsEl.dataset.cur = ((on?.querySelector('.nm') || on)?.textContent || 'Filters').replace(/\s+\d[\d,]*$/, '').trim().replace(/^Everything$/, 'All');
+  }
+  function settleDrawer() { // no sliding when a tab opens straight into it
+    queueMicrotask(paintFilterLabel); // once the chips are in
+    const m = home.querySelector('.tvh-main'), want = drawerWanted(document.activeElement);
+    if (want === m.classList.contains('drawer')) return;
+    m.classList.add('drawer-still'); m.classList.toggle('drawer', want);
+    requestAnimationFrame(() => requestAnimationFrame(() => m.classList.remove('drawer-still')));
+  }
   bodyEl.addEventListener('focusin', (e) => {
     const row = e.target.closest?.('.tvh-row');
     if (row && tab === 'vod') { vodFocusI = +row.dataset.i; return; }
-    if (row && tab === 'search' && kindOf(listCache[+row.dataset.i]) !== 'live') return;
+    if (row && tab === 'search' && kindOf(listCache[+row.dataset.i]) !== 'live') { infoEl.classList.add('hidden'); return; } // a movie or show: its poster says it
     if (row) { requestAround(+row.dataset.i); paintInfo(listCache[+row.dataset.i]); if (guideOn() && tab === 'live') paintCap(listCache[+row.dataset.i]); }
   });
   // With a mouse, pointing at a row is enough to see its schedule
@@ -1003,11 +1193,22 @@ function initTV() {
     shown = 0;
     if (searchRowsEl) searchRowsEl.replaceChildren();
 
+    drawTypeahead(query);
     if (!query) {
-      status.textContent = 'Search live channels, movies, and shows. Focus the box and use the microphone on the on-screen keyboard to speak.';
-    } else if (!searchSubmitted) {
-      status.textContent = `Press Search or Enter to search your full library · ${searchResults.length.toLocaleString()} quick matches so far`;
-    } else if (searchPending.length) {
+      const groups = searchSuggestions();
+      status.textContent = groups.length ? 'Popular right now. Type to search all your channels, movies and shows.'
+        : 'Search live channels, movies, and shows. Focus the box and use the microphone on the on-screen keyboard to speak.';
+      searchResults = listCache = groups.flatMap((g) => g.items);
+      if (searchRowsEl) {
+        let i = 0;
+        for (const g of groups) {
+          searchRowsEl.append(el('h3', 'tvh-search-head', esc(g.label)));
+          for (const it of g.items) searchRowsEl.append(rowFor(it, i++));
+        }
+        shown = i;
+      }
+      return;
+    } else if (!searchSubmitted || searchPending.length) {
       status.textContent = `${searchProgress || 'Searching your library'} · ${searchResults.length.toLocaleString()} matches so far`;
     } else {
       status.textContent = `${searchResults.length.toLocaleString()} result${searchResults.length === 1 ? '' : 's'}${searchErrors.length ? ` · ${searchErrors.join(' · ')}` : ''}`;
@@ -1021,11 +1222,115 @@ function initTV() {
     }
   }
 
-  async function submitSearch() {
+  // Typeahead: the best-matching titles by kind (a few channels, films and shows) right under the box, so a couple of
+  // letters and ▼ OK is enough. Each one plays or opens straight away; the full results stay below.
+  const SUGG_KINDS = [['live', 'Channels', 4], ['movie', 'Movies', 3], ['series', 'Shows', 3]];
+  function markMatch(title, query) {
+    const words = normalizeSearchText(query).split(' ').filter(Boolean);
+    if (!words.length) return esc(title);
+    // Bold the start of each title word that a typed word begins (accents and case aside)
+    return title.split(/(\s+)/).map((w) => {
+      const n = normalizeSearchText(w);
+      const hit = n && words.map((q) => (n.startsWith(q) ? q.length : 0)).reduce((a, b) => Math.max(a, b), 0);
+      return hit && hit <= w.length ? `<b>${esc(w.slice(0, hit))}</b>${esc(w.slice(hit))}` : esc(w);
+    }).join('');
+  }
+  function drawTypeahead(query) {
+    const box = bodyEl.querySelector('.tvh-typeahead');
+    if (!box) return;
+    const keep = box.contains(document.activeElement) ? document.activeElement.dataset.i : null;
+    box.replaceChildren();
+    if (!normalizeSearchText(query)) { box.hidden = true; return; }
+    const picked = { live: [], movie: [], series: [] }, seen = new Set();
+    searchResults.forEach((it, i) => {
+      const k = kindOf(it), want = SUGG_KINDS.find(([kk]) => kk === k);
+      if (!want || picked[k].length >= want[2]) return;
+      const pt = k === 'live' ? null : T().vod.title(it);
+      const title = k === 'live' ? (it.clean || cleanName(it.name)) : (pt.title || it.name);
+      const year = it.year || pt?.year || '';
+      const key = `${k}|${k === 'live' ? (it.net || networkKey(title)) : normalizeSearchText(title) + year}`; // one Fox News, not East, West and HD
+      if (seen.has(key)) return;
+      seen.add(key);
+      picked[k].push({ it, i, title, year });
+    });
+    for (const [k, label] of SUGG_KINDS) {
+      if (!picked[k].length) continue;
+      box.append(el('span', 'tvh-sugg-head', label));
+      for (const { it, i, title, year } of picked[k]) {
+        const b = el('button', `tvh-sugg ${k}`);
+        b.type = 'button';
+        b.dataset.i = i;
+        b.setAttribute('role', 'option');
+        const nn = k === 'live' ? T().guide.peek(it) : null;
+        const sub = k === 'live' ? (nn?.now?.title ? `Now: ${nn.now.title}` : (it.group || 'Live')) : [k === 'movie' ? 'Movie' : 'Show', year, it.genre?.split(/[,/]/)[0]].filter(Boolean).join(' · ');
+        b.innerHTML = `<span class="ts-ic">${ICONS[k]}</span><span class="ts-t">${markMatch(title, query)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}`;
+        box.append(b);
+      }
+    }
+    box.hidden = !box.childElementCount;
+    if (keep != null) (box.querySelector(`.tvh-sugg[data-i="${keep}"]`) || box.querySelector('.tvh-sugg') || bodyEl.querySelector('.tvh-search-input'))?.focus({ preventScroll: true });
+  }
+
+  // Before anything is typed: the most-watched networks you have (popular.js), then this week's trending movies and
+  // shows on TMDB that your provider carries (the newest titles without a TMDB key). Typing still searches everything.
+  const suggestCache = { movie: null, series: null }; // kind → { n, label, items }
+  const suggestLoading = new Set();
+  function popularChannels(n = 12) {
+    const seen = new Set(), out = [];
+    for (const ch of byPopularity(liveAll())) {
+      if (out.length >= n || !viewers(ch)) break;
+      const k = ch.net || networkKey(ch.clean || ch.name); // one "Fox News" tile, not its East, West and HD copies
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(ch);
+    }
+    return out;
+  }
+  function suggestedTitles(kind) {
+    if (!T().hasKind(kind)) return null;
+    const idx = loadVodIndex(kind), have = suggestCache[kind];
+    if (have && idx.state === 'done' && have.n === idx.items.length && have.meta === heroTrending()) return have; // (again once a TMDB key is added)
+    if (!suggestLoading.has(kind)) {
+      suggestLoading.add(kind);
+      idx.promise.then(async ({ items }) => {
+        const found = heroTrending() ? await T().vod.trending(kind, items).catch(() => null) : null;
+        const picks = found?.length ? found.map((x) => x.item)
+          : items.filter((it) => it.logo).sort((a, b) => (b.added || 0) - (a.added || 0) || (b.rating || 0) - (a.rating || 0)).slice(0, 12);
+        const what = kind === 'series' ? 'shows' : 'movies';
+        suggestCache[kind] = { n: items.length, meta: heroTrending(), label: found?.length ? `Trending ${what} this week` : `New ${what}`, items: picks };
+      }).catch(() => {}).finally(() => {
+        suggestLoading.delete(kind);
+        if (tab === 'dash' && screen() === 'home') {
+          const at = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+          renderBody(false);
+          if (at) bodyEl.querySelector(`.dash-tile[data-go="${at}"]`)?.focus({ preventScroll: true });
+        }
+        if (tab === 'search' && !(bodyEl.querySelector('.tvh-search-input')?.value.trim())) {
+          const a = document.activeElement, inRows = a?.closest?.('.tvh-search-results'), at = inRows ? +a.dataset.i : -1;
+          drawSearchResults(); // the new titles go after the channels, so the card in focus keeps its place
+          if (inRows) searchRowsEl?.querySelector(`[data-i="${at}"]`)?.focus({ preventScroll: true });
+        }
+      });
+    }
+    return have;
+  }
+  function searchSuggestions() {
+    const groups = [];
+    const ch = popularChannels();
+    if (ch.length) groups.push({ label: 'Popular channels', items: ch });
+    for (const kind of ['movie', 'series']) {
+      const g = suggestedTitles(kind);
+      if (g?.items.length) groups.push({ label: g.label, items: g.items });
+    }
+    return groups;
+  }
+
+  async function submitSearch(auto = false) {
     clearTimeout(searchInputTimer);
+    clearTimeout(searchAutoTimer);
     const input = bodyEl.querySelector('.tvh-search-input');
     searchQuery = input?.value.trim() || '';
-    if (input) input.value = searchQuery;
+    if (input && !auto) input.value = searchQuery; // while typing, leave the trailing space alone
     const run = ++searchRun;
     if (!searchQuery) {
       searchSubmitted = false;
@@ -1074,26 +1379,39 @@ function initTV() {
           aria-label="Search live channels, movies, and shows" placeholder="Search channels, movies, and shows…">
         <button class="btn" type="submit">Search</button>
       </form>
+      <div class="tvh-typeahead" role="listbox" aria-label="Suggestions" hidden></div>
       <p class="tvh-search-status" aria-live="polite"></p>
       <div class="tvh-search-results"></div>`;
     searchRowsEl = bodyEl.querySelector('.tvh-search-results');
+    const typeaheadEl = bodyEl.querySelector('.tvh-typeahead');
     const form = bodyEl.querySelector('.tvh-search-form');
     const input = bodyEl.querySelector('.tvh-search-input');
     input.value = searchQuery;
     form.addEventListener('submit', (event) => { event.preventDefault(); submitSearch(); });
     input.addEventListener('input', () => {
       searchQuery = input.value;
-      searchSubmitted = false;
       clearTimeout(searchInputTimer);
+      clearTimeout(searchAutoTimer);
       searchInputTimer = setTimeout(drawSearchResults, 120);
+      // No Search button needed: a short pause in typing searches (and, the first time, loads) the whole library
+      searchAutoTimer = setTimeout(() => submitSearch(true), 350);
+    });
+    typeaheadEl.addEventListener('click', (e) => {
+      const b = e.target.closest?.('.tvh-sugg');
+      const it = b && searchResults[+b.dataset.i];
+      if (!it) return;
+      if (kindOf(it) === 'live') playFromHome(it);
+      else { searchRestoreI = +b.dataset.i; openVod(it, +b.dataset.i); }
     });
     resetSearchCatalogs();
     drawSearchResults();
+    warmSearch(true);
   }
 
   // ---------- Home: one screen of tiles ----------
   // Live TV (with a wall of your channels' logos), Movies, Shows, what's on your favourites, a live score, Favorites,
   // Continue watching, Search, Playlists and Settings. Each tile opens its place; the clock and date sit by the logo.
+  const HOME_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>';
   const ICONS = {
     live: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M8 3l4 3 4-3"/></svg>',
     movie: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
@@ -1113,6 +1431,9 @@ function initTV() {
     const fav = live.find((x) => T().isFav(x.ch._real?.id));
     return (fav || live.find((x) => !x.ch._none) || live[0] || scoreData.find((x) => x.g.when === 'later' && !x.g.leaderboard))?.g || null;
   }
+  // The film you watched last and didn't finish, with its resume point
+  const resumeLast = () => contFor('movie').map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d && x.p.t < x.p.d - 60)
+    .sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
   function renderDash() {
     sports.wantAll();
     const all = liveAll(), favs = all.filter((c) => T().isFav(c.id));
@@ -1127,10 +1448,13 @@ function initTV() {
     }
     for (const kind of ['movie', 'series']) {
       if (!T().hasKind(kind)) continue;
-      const cont = (T().vod.continueList(kind) || []).filter((x) => x.logo).slice(0, 3);
+      // What you're part-way through; with nothing to pick up, this week's trending titles you have (newest without TMDB)
+      const cont = contFor(kind).filter((x) => x.logo).slice(0, 3);
+      const tr = cont.length ? null : suggestedTitles(kind);
+      const pics = cont.length ? cont : (tr?.items || []).filter((x) => x.logo).slice(0, 3);
       tile(kind, `vodt ${kind}`, `<span class="dt-head">${ICONS[kind]}<b>${kind === 'movie' ? 'Movies' : 'Shows'}</b></span>
-        <span class="dt-posters">${cont.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
-        <small>${cont.length ? 'Pick up where you left off' : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
+        <span class="dt-posters">${pics.map((x) => `<img alt="" src="${esc(x.logo)}" referrerpolicy="no-referrer">`).join('') || `<span class="dt-ghost"></span><span class="dt-ghost"></span><span class="dt-ghost"></span>`}</span>
+        <small>${cont.length ? 'Pick up where you left off' : pics.length ? esc(tr.label.replace(/ this week$/, '')) : `Browse ${kind === 'movie' ? 'films' : 'series'}`}</small>`);
     }
     if (all.length) {
       const g = T().guide;
@@ -1145,18 +1469,39 @@ function initTV() {
       } else tile('scores', 'small', `<span class="dt-head">${ICONS.sports}<b>Scores</b></span><small>No games right now</small>`);
       tile('favs', 'small', `<span class="dt-head">${ICONS.star}<b>Favorites</b></span><small>${favs.length ? `${favs.length} channel${favs.length === 1 ? '' : 's'}` : 'No favorites yet'}</small>`);
     }
-    const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : []; // films resume in place; shows open their page from Shows
-    const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+    const last = resumeLast(); // films resume in place; shows open their page from Shows
     if (last) {
       const { title } = T().vod.title(last.it);
-      tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
+      tile('resume', 'wide resume', `<span class="dt-head">${ICONS.resume}<b>Continue watching</b></span><span class="dt-resume">${last.it.logo ? `<img alt="" src="${esc(last.it.logo)}" referrerpolicy="no-referrer">` : ''}<span><b>${esc(title || last.it.name)}</b><small>${esc(fmtDur(last.p.d - last.p.t))} left${WEB ? '' : ' · hold OK to remove'}</small><i class="prog on"><u style="width:${Math.round((last.p.t / last.p.d) * 100)}%"></u></i></span></span>`);
     }
-    tile('search', 'row', `${ICONS.search}<span><b>Search</b><small>Channels, movies and shows</small></span>`);
-    const src = T().source();
-    tile('playlists', 'row', `${ICONS.list}<span><b>Playlists</b><small>${esc(src?.name || 'Add a playlist')}</small></span>`);
-    tile('settings', 'row', `${ICONS.gear}<span><b>Settings</b><small>Playback, look, profiles</small></span>`);
+    // On the TV, Search and Settings are in the menu (and playlists live in Settings), so Home keeps to what's on:
+    // Live, Movies and Shows side by side on top, then Continue watching, the guide, scores and favorites
+    if (WEB) {
+      tile('search', 'row', `${ICONS.search}<span><b>Search</b><small>Channels, movies and shows</small></span>`);
+      const src = T().source();
+      tile('playlists', 'row', `${ICONS.list}<span><b>Playlists</b><small>${esc(src?.name || 'Add a playlist')}</small></span>`);
+      tile('settings', 'row', `${ICONS.gear}<span><b>Settings</b><small>Playback, look, profiles</small></span>`);
+    } else {
+      // Widths on a 6-column grid: the top row shares it evenly, the bottom row fills it
+      const span = (k, n) => { const i = tiles.findIndex((t) => t.includes(`data-go="${k}"`)); if (i >= 0) tiles[i] = tiles[i].replace('class="dash-tile ', `class="dash-tile s${n} `); };
+      const top = ['live', 'movie', 'series'].filter((k) => tiles.some((t) => t.includes(`data-go="${k}"`)));
+      for (const k of top) span(k, 6 / top.length);
+      // With the small player in the bottom-right corner, the bottom row keeps clear of it (4 of the 6 columns),
+      // dropping favorites, then scores, if they don't fit
+      const mini = html.classList.contains('mini-player') && !!O().state.current;
+      const room = mini ? 4 : 6;
+      let bottom = ['resume', 'guide', 'scores', 'favs'].filter((k) => tiles.some((t) => t.includes(`data-go="${k}"`)));
+      const want = { resume: 2, guide: 2, scores: 1, favs: 1 };
+      for (const k of ['favs', 'scores']) if (bottom.reduce((n, x) => n + want[x], 0) > room && bottom.includes(k)) { bottom = bottom.filter((x) => x !== k); const i = tiles.findIndex((t) => t.includes(`data-go="${k}"`)); tiles.splice(i, 1); }
+      let left = room - bottom.reduce((n, k) => n + want[k], 0);
+      for (const k of ['guide', 'resume']) if (left > 0 && bottom.includes(k)) { want[k] += left; left = 0; }
+      for (const k of bottom) span(k, want[k]);
+      // Top row first, whatever order the tiles were made in
+      tiles.sort((a, b) => /dash-tile s\d (big|vodt)/.test(b) - /dash-tile s\d (big|vodt)/.test(a));
+      if (mini) tiles.push('<span class="dash-spacer s2" aria-hidden="true"></span>');
+    }
     bodyEl.className = 'tvh-body dash';
-    bodyEl.innerHTML = `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div><div class="dash-grid">${tiles.join('')}</div>`;
+    bodyEl.innerHTML = `${!WEB ? '' : `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>`}<div class="dash-grid">${tiles.join('')}</div>`;
     for (const img of bodyEl.querySelectorAll('.dash-grid img')) img.onerror = () => img.remove();
   }
   function dashGo(k) {
@@ -1169,8 +1514,7 @@ function initTV() {
     if (k === 'guide' || k === 'favs') { tab = 'live'; view = 'channels'; genre = ''; group = T().isFav && liveAll().some((c) => T().isFav(c.id)) ? FAV : ''; markTabs(); renderBody(); syncGuideMode(); focusFirstInBody(); return; }
     if (k === 'scores') { goTab('sports'); focusFirstInBody(); return; }
     if (k === 'resume') {
-      const cont = T().hasKind('movie') ? T().vod.continueList('movie') || [] : [];
-      const last = cont.map((it) => ({ it, p: T().vod.progress(it) })).filter((x) => x.p?.d).sort((a, b) => (b.p.at || 0) - (a.p.at || 0))[0];
+      const last = resumeLast();
       if (last) { closeHome(); T().vod.play(last.it, last.p.t); }
       return;
     }
@@ -1238,6 +1582,7 @@ function initTV() {
     }
     return `<span class="sp-d-league">${esc(g.league)}</span>${body}${g.leaderboard ? `<div class="sp-watchlist">${watch}</div>` : ''}`;
   }
+  const SP_SHORT = { "Men's College Basketball": "NCAA Men's", "Women's College Basketball": "NCAA Women's" };
   function renderSports() {
     sports.wantAll(); ensureGuide(); computeNow();
     const games = spGames();
@@ -1249,7 +1594,8 @@ function initTV() {
     if (spLeague === SP_LIVE && !liveN) spLeague = '';
     const shown = games.filter((g) => !spLeague || (spLeague === SP_LIVE ? g.live : g.league === spLeague));
     if (!shown.some((g) => g.key === spKey)) spKey = (shown.find((g) => g.live) || shown[0])?.key || '';
-    const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}"><b>${esc(label)}</b><small>${live ? `<i></i>${live} live · ` : ''}${n}</small></button>`;
+    // One line per league: the name (shortened where ESPN's is long) and its count, with a green dot when a game is on
+    const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}" title="${esc(label)}"><b>${esc(SP_SHORT[label] || label)}</b><small>${live ? `<i></i>` : ''}${n}</small></button>`;
     bodyEl.className = 'tvh-body sports';
     bodyEl.innerHTML = `<nav class="sp-rail">${lg('', 'All games', games.length, liveN)}${liveN ? lg(SP_LIVE, 'Live now', liveN, 0) : ''}${leagues.map((l) => lg(l.name, l.name, l.n, l.live)).join('')}</nav>
       <div class="sp-games">${shown.length ? shown.map(spCard).join('') : `<p class="sp-none">${sports.allGames().length || games.length ? 'Nothing here right now' : 'Loading today’s games…'}</p>`}</div>
@@ -1527,7 +1873,7 @@ function initTV() {
         if (b.disabled) return;
         b.disabled = true; b.querySelector('small')?.remove(); b.append(el('small', '', 'Loading…'));
         trace.note('picked in Settings', { name: l.name });
-        await O().loadPlaylist(l.url, l.name, { fresh: true });
+        await O().loadPlaylist(l.url, l.name, { fresh: false, revalidate: true }); // saved copy at once, updated behind it
         const n = liveAll().length;
         trace.note('Settings shows the result', { name: l.name, live: n, showing: T().source()?.name || null, stillOnPlaylists: isOpen.home() && tab === 'phone' && setSec === 'playlists' });
         if (n) showLoaded(l.name);
@@ -1553,7 +1899,8 @@ function initTV() {
       item.append(b, x);
       lists.append(item);
       paintAccount(b, l.url);
-      paintPlaylistHealth(b, l);
+      paintHealth(b, l);
+      paintPlaylistAudit(b, l);
     }
     if (!n) lists.innerHTML = `<p class="tvh-note dim">No playlists yet.</p>`;
     // Reload stays on the menu like picking a playlist does: it says it is loading, then lands on the fresh channel list.
@@ -1567,7 +1914,31 @@ function initTV() {
         else if (isOpen.home() && tab === 'phone' && setSec === 'playlists') renderBody(false);
       });
     }
-    if (n) mk('Check stream limits', () => { for (const [i, l] of p.doc.playlists.entries()) paintAccount(lists.children[i]?.querySelector('.pl-row'), l.url, true); });
+    // Test: each playlist in turn opens one well-known channel (ESPN first) for a moment, so green means it streams.
+    if (n && T()?.testPlaylist) {
+      const t = mk('Test playlists', async () => {
+        if (t.disabled) return;
+        t.disabled = true; t.textContent = 'Testing…';
+        const rows = () => [...bodyEl.querySelectorAll('.tvh-lists .pl-row')];
+        for (const [i, l] of p.doc.playlists.entries()) {
+          if (!t.isConnected) break; // left the screen: stop testing
+          paintAccount(rows()[i], l.url, true);
+          setHealth(rows()[i], 'Checking…', 'dim');
+          let res;
+          try { res = await T().testPlaylist(l.url, (msg) => setHealth(rows()[i], msg, 'dim')); } catch (err) { res = { skipped: err.message }; }
+          healthSaved[hKey(l)] = { at: Date.now(), ...healthLine(res) };
+          try { localStorage.setItem('tuner.health', JSON.stringify(healthSaved)); } catch { /* full */ }
+          paintHealth(rows()[i], l);
+          paintPlaylistAudit(rows()[i], l);
+        }
+        const prev = bodyEl.querySelector('.pl-audit-box');
+        const next = buildAuditSection();
+        if (prev && next) prev.replaceWith(next);
+        else if (prev) prev.remove();
+        else if (next) bodyEl.querySelector('.set-add-title')?.before(next);
+        t.disabled = false; t.textContent = 'Test playlists';
+      });
+    }
     if (!WEB && a) mk('Sync now', () => { P().sync(); paintSync(); });
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
     if (!actions.children.length) actions.remove();
@@ -1636,7 +2007,8 @@ function initTV() {
   });
 
   // Each playlist's account, under its name: streams in use of the limit, and when it expires. Full accounts (a channel
-  // would be refused) and expired or disabled ones are flagged. Reading it doesn't use a stream.
+  // would be refused) and expired or disabled ones are flagged. Reading it doesn't use a stream, and a free stream
+  // doesn't mean one will play (see Test playlists), so it is never shown in green.
   async function paintAccount(row, url, fresh = false) {
     if (!row || !T()?.account) return;
     let line = row.querySelector('.pl-acct');
@@ -1651,26 +2023,52 @@ function initTV() {
     const streams = a.max != null ? `${a.active ?? '?'} of ${a.max} stream${a.max === 1 ? '' : 's'} in use` : `${a.active ?? '?'} stream${a.active === 1 ? '' : 's'} in use`;
     const exp = a.expires ? (days <= 0 ? 'expired' : `expires in ${days} d`) : '';
     set([active && `Account ${active}`, streams + (full ? ' (full)' : ''), exp].filter(Boolean).join(' · '),
-      active || full || (days != null && days <= 0) ? 'bad' : days != null && days <= 7 ? 'warn' : 'ok');
+      active || full || (days != null && days <= 0) ? 'bad' : days != null && days <= 7 ? 'warn' : ''); // green is kept for a test that played
+  }
+
+  // The last playlist test, under the account line: "▶ ESPN plays (1.2 s) · 5 min ago" or "✗ ESPN refused (HTTP 401)".
+  const healthSaved = (() => { try { return JSON.parse(localStorage.getItem('tuner.health')) || {}; } catch { return {}; } })();
+  const hKey = (l) => l.key || l.url;
+  function setHealth(row, text, cls = '') {
+    if (!row) return;
+    let line = row.querySelector('.pl-health');
+    if (!line) { line = el('small', 'pl-health'); row.append(line); }
+    line.className = `pl-health ${cls}`;
+    line.textContent = text;
+  }
+  function paintHealth(row, l) {
+    const h = healthSaved[hKey(l)];
+    if (h) setHealth(row, `${h.text} · tested ${ageText(h.at)}`, h.cls);
+  }
+  function healthLine(res) {
+    if (res?.skipped) return { text: `✗ Not tested: ${res.skipped}`, cls: 'bad' };
+    if (res?.results?.[0]?.playing) return { text: `▶ ${res.results[0].channel} is playing now`, cls: 'ok' };
+    const rs = res?.results || [];
+    if (!rs.length) return { text: 'No channel to test', cls: 'dim' };
+    const ok = rs.find((r) => r.ok);
+    if (ok) return { text: `▶ ${ok.channel} plays (${(ok.ms / 1000).toFixed(1)} s${ok.via === 'proxy' ? ' via proxy' : ''})`, cls: 'ok' };
+    const refused = rs.every((r) => r.status === 401 || r.status === 403);
+    const why = [...new Set(rs.map((r) => r.why))].join(', ');
+    return { text: `✗ ${rs.map((r) => r.channel).join(' and ')} ${refused ? 'refused' : 'didn’t play'} (${why})`, cls: 'bad' };
   }
 
   let auditOpen = false;
-  function paintPlaylistHealth(row, playlist) {
+  function paintPlaylistAudit(row, playlist) {
     const au = T()?.audit;
     if (!row || !au) return;
     const summary = au.summarizePlaylist(au.getPlaylist(playlist));
-    let line = row.querySelector('.pl-health');
+    let line = row.querySelector('.pl-audit-line');
     if (!summary) { line?.remove(); return; }
-    if (!line) { line = el('small', 'pl-health'); row.append(line); }
-    line.className = `pl-health ${summary.cls}`;
+    if (!line) { line = el('small', 'pl-audit-line'); row.append(line); }
+    line.className = `pl-audit-line ${summary.cls}`;
     line.textContent = summary.text;
   }
 
-  function renderAuditSection(container) {
+  function buildAuditSection() {
     const au = T()?.audit;
-    if (!au) return;
+    if (!au) return null;
     const lists = au.list();
-    if (!lists.length) return;
+    if (!lists.length) return null;
     const verdict = au.overallVerdict();
     const recent = au.recent(12);
     const labels = T().faultLabels || { provider: 'Provider / Playlist', proxy: 'Proxy', player: 'Player / Browser', network: 'Network', unknown: 'Unclassified' };
@@ -1732,7 +2130,11 @@ function initTV() {
       renderBody(false);
     };
     box.append(summary, body);
-    container.append(box);
+    return box;
+  }
+  function renderAuditSection(container) {
+    const box = buildAuditSection();
+    if (box) container.append(box);
   }
 
   // Live sync line: what it's doing now, or when it last finished and what it found.
@@ -1762,7 +2164,7 @@ function initTV() {
   const cap = el('div', 'tvh-cap');
   home.append(cap);
   // The channel the details panel describes: the highlighted row, else what's playing
-  let capCh = null;
+  let capCh = null, capHtml = '', prevHtml = '';
   const capPrev = el('div', 'tvh-prev');
   document.body.append(capPrev); // above the picture window, which sits above Home
   function paintCap(ch) {
@@ -1772,8 +2174,9 @@ function initTV() {
     if (!c || c._none || c._day || kindOf(c) !== 'live') c = cur && kindOf(cur) === 'live' ? cur : null;
     if (!c && tab === 'live') c = listCache.map((x) => x?._real || x).find((x) => x && !x._none && !x._day && kindOf(x) === 'live') || null; // nothing picked yet: the first channel
     // The empty picture window: nothing is playing yet, or a channel is still tuning
-    capPrev.innerHTML = cur ? `<b>Tuning…</b><small>${esc(cur.clean || cleanName(cur.name))}</small>` : `<b>Nothing playing</b><small>${WEB && !QB ? 'Pick a channel to watch it here' : 'Press OK on a channel to watch it here'}</small>`;
-    if (!c) { cap.innerHTML = ''; return; }
+    const prev = cur ? `<b>Tuning…</b><small>${esc(cur.clean || cleanName(cur.name))}</small>` : `<b>Nothing playing</b><small>${WEB && !QB ? 'Pick a channel to watch it here' : 'Press OK on a channel to watch it here'}</small>`;
+    if (prev !== prevHtml) { prevHtml = prev; capPrev.innerHTML = prev; }
+    if (!c) { cap.innerHTML = ''; capHtml = ''; return; }
     const playingIt = !!cur && (c === cur || c.id === cur.id);
     const list = T().guide.programmes(c); // schedules a load when it isn't known yet
     const now = Date.now();
@@ -1782,7 +2185,10 @@ function initTV() {
     const name = c.clean || cleanName(c.name);
     const logo = c.logo ? `<img alt="" src="${esc(c.logo)}" referrerpolicy="no-referrer">` : `<i class="ch-mono">${esc(monogram(name))}</i>`;
     const tag = playingIt ? '<span class="cap-tag on">Playing</span>' : `<span class="cap-tag">${WEB && !QB ? 'Tap to watch' : 'OK to watch'}</span>`;
-    const parts = [`<div class="cap-head">${logo}<div class="cap-id"><b>${esc(name)}</b><span class="cap-sub">${tag}<small>${c.num ? `${c.num} · ` : ''}${esc(c.group || '')}</small></span></div></div>`];
+    // How to favorite, right where you look at a channel (the remote has no other way to show it)
+    const fav = T().isFav(c.id);
+    const favLine = `<div class="cap-fav${fav ? ' on' : ''}"><b>${fav ? '★ Favorite' : '☆ Favorite'}</b><small>${WEB && !QB ? (fav ? 'tap ☆ in the list to remove' : 'tap ☆ in the list') : (fav ? 'hold OK to remove' : 'hold OK on the channel')}</small></div>`;
+    const parts = [`<div class="cap-head">${logo}<div class="cap-id"><b>${esc(name)}</b><span class="cap-sub">${tag}<small>${c.num ? `${c.num} · ` : ''}${esc(c.group || '')}</small></span></div></div>`, favLine];
     if (live) {
       parts.push(`<div class="cap-now"><b>${esc(live.title)}</b><small>${esc(fmtClock(live.start))} – ${esc(fmtClock(live.stop))} · ${esc(leftText(live, now))}</small></div>`);
       parts.push(`<i class="prog on"><u style="width:${Math.round(progressOf(live, now) * 100)}%"></u></i>`);
@@ -1798,7 +2204,8 @@ function initTV() {
       parts.push(`<ol class="cap-sched">${rows.join('')}</ol>`);
     } else if (!list) parts.push('<small class="dim">Loading the schedule…</small>');
     else parts.push('<small class="dim">No programme guide for this channel</small>');
-    cap.innerHTML = parts.join('');
+    const out = parts.join('');
+    if (out !== capHtml) { capHtml = out; cap.innerHTML = out; } // the 2 s refresh mostly finds nothing new: leave the page alone
   }
   setInterval(() => { if (html.classList.contains('guide-mode')) paintCap(); }, 2000); // guide data arrives late, programmes change
   // ---------- The picture while you browse ----------
@@ -1894,7 +2301,9 @@ function initTV() {
     const miniNow = !!stage && !!cur && !casting() && !guide && (isOpen.home() || isOpen.detail()) && !isOpen.setup();
     const was = guideOn();
     html.classList.toggle('guide-mode', guide);
+    const miniWas = html.classList.contains('mini-player');
     html.classList.toggle('mini-player', miniNow);
+    if (miniWas !== miniNow && !WEB && tab === 'dash' && isOpen.home()) renderDash(); // Home makes room for it
     mini.classList.toggle('hidden', !miniNow);
     if (!miniNow && mini.contains(document.activeElement)) document.activeElement.blur();
     if (miniNow) paintMini();
@@ -1987,11 +2396,15 @@ function initTV() {
   }, 1000);
   // While the guide is still arriving the kinds and their counts change under you. Update the left column in place
   // (keeping focus), and rebuild the list only if you are not in it.
-  let nowSig = '';
+  let nowSig = '', nowSettled = false;
   setInterval(() => {
     if (!isOpen.home() || tab !== 'live' || view !== 'now') return;
-    computeNow(true);
+    // Once the guide is in, what's on only changes as programmes end: look again every 30 s, not every 1.5 s (going
+    // through every channel took a noticeable slice of a Chromecast's time, under your key presses)
     const pr = T().guide.progress();
+    if (pr.state === 'ready' && nowSettled && Date.now() - nowAt < 30000) return;
+    nowSettled = pr.state === 'ready';
+    computeNow(true);
     // The default view is On now; if the guide finished loading and holds nothing, Channels is the useful one.
     const gd = T().guide;
     if (!viewChosen && pr.state === 'ready' && !nowData.length && (gd.bulkState !== 'none' || gd.xmltvState !== 'none')) {
@@ -2029,25 +2442,31 @@ function initTV() {
   // (Settings → Content filter on the phone, default "VOD | EN*, VOD | IMDB TOP 500") is loaded and merged, and the
   // part of each folder's name after the pattern ("VOD | EN Action" → "Action") becomes a filter chip. Same layout
   // as the films in On now; OK opens the title's page; Back returns to the same tile.
-  let vodTabTimer = 0, vodKind = 'movie', vodSeq = 0, vodFocusI = 0, vodRestore = null, vodReturn = false;
+  let vodKind = 'movie', vodSeq = 0, vodFocusI = 0, vodRestore = null, vodReturn = false;
   let vodItems = [], vodTags = new Map(); // what the grid is showing from, and each title's folder labels
   let vodAlias = new Map(); // id of a copy that was folded into another listing of the same title → the id that was kept
   // The same film or show is often listed in several folders, in several qualities, or twice with different ids
+  // (Parsing a title is slow next to everything else here, and a library has tens of thousands: keep each one's key.)
+  const vodKeys = new WeakMap();
   const vodKey = (it) => {
+    let k = vodKeys.get(it);
+    if (k !== undefined) return k;
     const { title, year } = T().vod.title(it);
     const t = String(title || it.name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
-    return t ? `${t}|${it.year || year || ''}` : `id:${it.id}`;
+    k = t ? `${t}|${it.year || year || ''}` : `id:${it.id}`;
+    vodKeys.set(it, k);
+    return k;
   };
   const vodDedupe = (list) => { const seen = new Set(); return list.filter((x) => { const k = vodKey(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
   const vodIndex = {}; // kind → { sig, items, tags: Map(id → Set(label)), done, total, state }
   const vodTag = { movie: '', series: '' }; // selected genre / collection ('' = everything)
-  const vodF = { sort: 'added', rating: 0, year: '', age: 0 };
+  const vodF = { sort: 'trending', rating: 0, year: '', age: 0 }; // trending needs TMDB; without it, recently added
   // Film (MPAA) and TV (Parental Guidelines) ratings on one scale; the menu is "up to" a level, in each system's terms
   const AGE = { 'TV-Y': 1, G: 2, 'TV-Y7': 2, 'TV-Y7-FV': 2, 'TV-G': 2, PG: 3, 'TV-PG': 3, 'PG-13': 4, 'TV-14': 4, R: 5, 'TV-MA': 5, 'NC-17': 6, NR: 6 };
   const AGE_MENU = { movie: [[2, 'G'], [3, 'PG'], [4, 'PG-13'], [5, 'R']], series: [[1, 'TV-Y'], [2, 'TV-G'], [3, 'TV-PG'], [4, 'TV-14'], [5, 'TV-MA']] };
   const vodMeta = new Map(); // id → { cert } for titles whose rating has been looked up
   let ageRun = 0;
-  const SORTS = [['added', 'Recently added'], ['rt', 'Rotten Tomatoes'], ['rating', 'Top rated'], ['year', 'Newest'], ['title', 'A–Z']];
+  const SORTS = [['trending', 'Trending'], ['added', 'Recently added'], ['rt', 'Rotten Tomatoes'], ['rating', 'Top rated'], ['year', 'Newest'], ['title', 'A–Z']];
   const YEARS = [['', 'Any'], ['2020', '2020s'], ['2010', '2010s'], ['2000', '2000s'], ['1990', '1990s'], ['old', 'Before 1990']];
   const normName = (s) => String(s).toUpperCase().replace(/[\s|:\-–_]+/g, ' ').trim();
   const pretty = (s) => (s === s.toUpperCase() ? s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\bImdb\b/, 'IMDB').replace(/\bTv\b/, 'TV') : s);
@@ -2074,7 +2493,8 @@ function initTV() {
     const words = String(name).split(/[\s|:\-–_]+/).filter(Boolean);
     const skip = matched ? matched.split(' ').length : 0;
     const head = words.slice(0, skip).map((w) => w.toUpperCase()).join(' ');
-    const rest = (head === matched ? words.slice(skip) : words).join(' ');
+    // Language tags some providers put on folder names ("[EN]", "(En)", even "[En}") say nothing on a filter chip
+    const rest = (head === matched ? words.slice(skip) : words).join(' ').replace(/[[({]\s*[a-z]{2,3}\s*[\])}]/gi, ' ').replace(/\s+/g, ' ').trim();
     if (!rest && isCollection(name)) return pretty(words.filter((w) => w.toUpperCase() !== 'VOD').join(' ') || String(name)); // "VOD | IMDB TOP 500" → "IMDB Top 500"
     if (/\bclassics?\b/i.test(rest)) return 'Classics'; // "Classic Series", "Classic Movies" → one category
     return pretty(rest || 'General');
@@ -2118,6 +2538,45 @@ function initTV() {
     };
     idx.promise = Promise.all([worker(), worker(), worker()]).then(() => { idx.state = 'done'; idx.onBatch?.(true); return idx; });
     return idx;
+  }
+  // Continue watching, as titles of the playlist you have now. A resume point is kept by title, but the saved title
+  // carries the old playlist's stream address; one from another playlist plays this playlist's copy (matched by
+  // name and year), and is left out if this playlist doesn't have it. Matching needs the catalog, which loads
+  // only when there is something to match.
+  function contFor(kind) {
+    if (!T().hasKind(kind)) return [];
+    const raw = T().vod.continueList(kind) || [];
+    const src = T().source()?.url || '';
+    const foreign = raw.some((it) => it.src !== src);
+    const idx = foreign || vodIndex[kind] ? loadVodIndex(kind) : null;
+    const out = [], seen = new Set();
+    for (const it of raw) {
+      const hit = (idx && catalogMatch(idx, it)) || (it.src === src ? it : null);
+      if (hit && !seen.has(hit.id)) { seen.add(hit.id); out.push(hit); }
+    }
+    if (foreign && idx.state !== 'done' && !idx.contWait) {
+      idx.contWait = true;
+      idx.promise.then(() => {
+        if (screen() !== 'home' || tab !== 'dash') return; // Movies and Shows redraw as their titles arrive anyway
+        const at = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+        renderBody(false);
+        if (at) bodyEl.querySelector(`.dash-tile[data-go="${at}"]`)?.focus({ preventScroll: true });
+      });
+    }
+    return out;
+  }
+  // The catalog's copy of a saved title: same name and year, or same name when one of them has no year
+  function catalogMatch(idx, it) {
+    const k = vodKey(it), hit = idx.byKey.get(k);
+    if (hit) return hit;
+    if (k.startsWith('id:')) return null;
+    if (idx.byTitleN !== idx.items.length) {
+      idx.byTitle = new Map();
+      for (const x of idx.items) { const t = vodKey(x).split('|')[0]; if (!idx.byTitle.has(t)) idx.byTitle.set(t, x); }
+      idx.byTitleN = idx.items.length;
+    }
+    const [t, y] = k.split('|'), x = idx.byTitle.get(t);
+    return x && (!y || !x.year || String(x.year) === y) ? x : null;
   }
   const vodStatusText = (idx) => `Still loading titles · ${idx.done} of ${idx.total} categories`;
   const vodSkeleton = () => Array.from({ length: 12 }, () => '<button class="tvh-row movie skel" tabindex="-1"><span class="pc-img"></span><b>&nbsp;</b><small>&nbsp;</small></button>').join('');
@@ -2178,8 +2637,28 @@ function initTV() {
     const add = vodItems.filter((i) => !have.has(i.id) && vodPass(i));
     if (add.length) { const wasAll = shown >= listCache.length; listCache.push(...add); if (wasAll) addRows(); }
   }
+  // Trending: this week's TMDB trending titles you have, most trending first, then everything else newest first
+  const trendRank = { movie: null, series: null }; // kind → { n, map: id → place }
+  let trendLoading = '';
+  function trendRanks(kind) {
+    const idx = vodIndex[kind], items = idx?.items || [], have = trendRank[kind];
+    const stale = !have || (idx?.state === 'done' && have.n !== items.length);
+    if (stale && items.length && trendLoading !== kind && T().vod.trendingRanks && T().vod.hasMeta()) {
+      trendLoading = kind;
+      const n = items.length;
+      T().vod.trendingRanks(kind, items).catch(() => new Map()).then((map) => {
+        trendRank[kind] = { n, map };
+        // Re-order straight away unless you're already moving around the posters
+        if (tab === 'vod' && vodKind === kind && vodF.sort === 'trending' && !bodyEl.contains(document.activeElement)) renderVodList();
+      }).finally(() => { if (trendLoading === kind) trendLoading = ''; });
+    }
+    return have?.map;
+  }
   function vodSortBy() {
+    const byAdded = (a, b) => (b.added || 0) - (a.added || 0);
+    const rank = vodF.sort === 'trending' ? trendRanks(vodKind) || new Map() : null;
     return {
+      trending: (a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9) || byAdded(a, b),
       added: (a, b) => (b.added || 0) - (a.added || 0),
       rt: (a, b) => (T().vod.peek(b)?.rt ?? -1) - (T().vod.peek(a)?.rt ?? -1),
       rating: (a, b) => (b.rating || 0) - (a.rating || 0),
@@ -2193,7 +2672,7 @@ function initTV() {
     out.sort(vodSortBy());
     // Things you are part-way through come first (unless a category is picked)
     if (!vodTag[vodKind]) {
-      const cont = T().vod.continueList(vodKind).filter((x) => vodPass(x));
+      const cont = contFor(vodKind).filter((x) => vodPass(x));
       const ids = new Set(cont.map((x) => x.id));
       return vodDedupe([...cont, ...out.filter((x) => !ids.has(x.id))]);
     }
@@ -2209,8 +2688,10 @@ function initTV() {
       chipsEl.append(b);
     };
     const cycle = (list, cur) => list[(list.indexOf(cur) + 1) % list.length];
-    const si = SORTS.findIndex(([k]) => k === vodF.sort);
-    mode('sort', 'Sort', SORTS[si][1], () => { vodF.sort = SORTS[(si + 1) % SORTS.length][0]; });
+    const sorts = T().vod.hasMeta() ? SORTS : SORTS.filter(([k]) => k !== 'trending');
+    if (!sorts.some(([k]) => k === vodF.sort)) vodF.sort = sorts[0][0];
+    const si = sorts.findIndex(([k]) => k === vodF.sort);
+    mode('sort', 'Sort', sorts[si][1], () => { vodF.sort = sorts[(si + 1) % sorts.length][0]; });
     mode('rating', 'Rating', vodF.rating ? `${vodF.rating}+` : 'Any', () => { vodF.rating = cycle([0, 6, 7, 8], vodF.rating); });
     const yi = YEARS.findIndex(([k]) => k === vodF.year);
     mode('year', 'Year', YEARS[yi][1], () => { vodF.year = YEARS[(yi + 1) % YEARS.length][0]; });
@@ -2253,7 +2734,7 @@ function initTV() {
       renderVodList();
     } else {
       bodyEl.className = 'tvh-body vod grid posters';
-      bodyEl.innerHTML = vodSkeleton();
+      bodyEl.innerHTML = `${heroWanted() && heroCache[vodKind]?.slides.length !== 0 ? '<div class="tvh-hero-ph"></div>' : ''}${vodSkeleton()}`;
     }
   }
   // A folder finished loading (or all of them did). Update the left panel and the grid without taking the cursor away.
@@ -2301,11 +2782,14 @@ function initTV() {
   function mountHero() {
     if (!heroWanted() || !bodyEl.querySelector('.tvh-row:not(.skel)')) return;
     const kind = vodKind, idx = vodIndex[kind], items = idx?.items || [];
-    const have = heroCache[kind];
-    if (have?.slides.length && !bodyEl.querySelector('.tvh-hero')) bodyEl.prepend(heroEl(have.slides));
+    const have = heroCache[kind], ph = () => bodyEl.querySelector('.tvh-hero-ph');
+    if (have?.slides.length && !bodyEl.querySelector('.tvh-hero')) { const h = heroEl(have.slides); if (ph()) ph().replaceWith(h); else bodyEl.prepend(h); }
     // Look up again once the whole catalog is in (more titles to match), not on every folder while it loads
     const stale = !have || (idx?.state === 'done' && have.n !== items.length);
-    if (!stale || heroLoading === kind || !items.length) return;
+    if (!stale || !items.length) { if (!have?.slides.length) ph()?.remove(); return; }
+    // Hold the banner's place while its titles are looked up, so the posters don't jump down when it arrives
+    if (!bodyEl.querySelector('.tvh-hero') && !ph()) bodyEl.prepend(el('div', 'tvh-hero-ph'));
+    if (heroLoading === kind) return;
     heroLoading = kind;
     const n = items.length;
     (heroTrending() ? T().vod.trending(kind, items).catch(() => null) : Promise.resolve(null)).then((found) => {
@@ -2313,10 +2797,10 @@ function initTV() {
       heroCache[kind] = { n, slides: slides || [] };
       if (tab !== 'vod' || vodKind !== kind || !heroWanted()) return;
       const old = bodyEl.querySelector('.tvh-hero');
-      if (!slides?.length) { old?.remove(); return; }
+      if (!slides?.length) { old?.remove(); ph()?.remove(); return; }
       const keep = old && old === document.activeElement ? +old.dataset.i : -1;
       const fresh = heroEl(slides, Math.max(0, keep));
-      if (old) old.replaceWith(fresh); else if (bodyEl.querySelector('.tvh-row:not(.skel)')) bodyEl.prepend(fresh);
+      if (old) old.replaceWith(fresh); else if (ph()) ph().replaceWith(fresh); else if (bodyEl.querySelector('.tvh-row:not(.skel)')) bodyEl.prepend(fresh);
       if (keep >= 0) fresh.focus({ preventScroll: true });
     }).catch((err) => trace.note?.('Trending banner failed', { error: err.message })).finally(() => { if (heroLoading === kind) heroLoading = ''; });
   }
@@ -2397,7 +2881,7 @@ function initTV() {
     shown = 0;
     if (!listCache.length) {
       const loading = vodIndex[vodKind]?.state === 'loading';
-      bodyEl.innerHTML = loading ? vodSkeleton() : `<p class="tvh-empty">${vodItems.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`;
+      bodyEl.innerHTML = loading ? `${heroWanted() && heroCache[vodKind]?.slides.length !== 0 ? '<div class="tvh-hero-ph"></div>' : ''}${vodSkeleton()}` : `<p class="tvh-empty">${vodItems.length ? 'Nothing matches these filters.' : 'Nothing here yet.'}</p>`;
       return;
     }
     addRows();
@@ -2488,9 +2972,54 @@ function initTV() {
   // A small tag while the picture is paused with no other overlay.
   const pausedTag = el('div', 'tv-paused hidden', 'Paused · OK to play · ▲ controls');
   document.body.append(pausedTag);
+  // A paused film or show gets a pause screen instead: the picture dims on the left, with what you're watching, its
+  // plot and the cast (TMDB photos, else the provider's names). It stays up with the control bar open, and steps
+  // aside for the Audio, Captions, Episodes and Info lists.
+  const pauseCard = el('div', 'tv-pause hidden');
+  document.body.append(pauseCard);
+  let pauseFor = '', pauseInfo = null;
+  function paintPause(c) {
+    const { title, sub } = playLabels(c);
+    const i = pauseInfo || {};
+    const cast = i.cast?.length ? i.cast : String(i.names || '').split(',').map((x) => x.trim()).filter((x) => x && x !== 'N/A').slice(0, 8).map((name) => ({ name }));
+    const initials = (n) => esc(n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase());
+    const meta = [!String(title).includes(String(i.year)) && i.year, i.genre].filter(Boolean).map(esc).join(' · ');
+    pauseCard.innerHTML = `<div class="tvp-body">
+      <small class="tvp-kicker">Paused</small>
+      <h1>${esc(title)}</h1>
+      ${sub ? `<div class="tvp-sub">${esc(sub)}</div>` : ''}
+      ${meta ? `<div class="tvp-meta">${meta}</div>` : ''}
+      ${i.plot ? `<p class="tvp-plot">${esc(i.plot)}</p>` : ''}
+      ${cast.length ? `<div class="tvp-cast">${cast.slice(0, 6).map((p) => `<div class="tvp-person"><span class="ph">${p.photo ? `<img alt="" src="${esc(p.photo)}" referrerpolicy="no-referrer">` : `<em>${initials(p.name)}</em>`}</span><b>${esc(p.name)}</b>${p.role ? `<small>${esc(p.role)}</small>` : ''}</div>`).join('')}</div>` : ''}
+    </div>`;
+    for (const img of pauseCard.querySelectorAll('img')) img.onerror = () => img.remove();
+  }
+  // What the pause screen says about a title: plot, year, genre and cast, looked up once per title
+  function loadPause(c) {
+    pauseFor = c.id; pauseInfo = { plot: c.plot || '', names: c.cast || '' };
+    paintPause(c);
+    const ep = c.kind === 'episode';
+    // A show's cast belongs to the show: look it up by the show's name (TMDB search), or its TMDB id if we have it
+    const showName = ep ? (c.seriesName || playLabels(c).title) : '';
+    const subject = ep ? (T().vod.show?.(c.seriesId) || { kind: 'series', id: `xtream-series:${c.seriesId}`, seriesId: c.seriesId, name: showName }) : c;
+    const mine = () => pauseFor === c.id;
+    T().vod.details?.(ep ? subject : c).then((d) => {
+      if (!mine()) return;
+      const info = d && !Array.isArray(d) ? d : subject; // a show's details land on the show itself
+      pauseInfo = { ...pauseInfo, plot: pauseInfo.plot || info.plot || subject.plot || '', names: pauseInfo.names || info.cast || subject.cast || '', year: c.year || info.year || T().vod.title(subject).year || '', genre: info.genre || subject.genre || '' };
+      paintPause(c);
+      return T().vod.cast?.(subject, ep ? { tmdb: subject.tmdb, genre: subject.genre } : info);
+    }).then((cast) => { if (mine() && cast?.length) { pauseInfo = { ...pauseInfo, cast }; paintPause(c); } }).catch(() => {});
+  }
   setInterval(() => {
-    const v = T()?.video, c = O()?.state.current;
-    pausedTag.classList.toggle('hidden', !(v && c && v.paused && v.readyState >= 2 && screen() === 'player'));
+    const v = T()?.video, c = O()?.state.current, sc = screen();
+    const paused = !!(v && c && v.paused && v.readyState >= 2);
+    const vod = paused && kindOf(c) !== 'live' && !rc();
+    const card = vod && (sc === 'player' || (sc === 'controls' && !controlsMenu));
+    if (card && pauseFor !== c.id) loadPause(c);
+    pauseCard.classList.toggle('hidden', !card);
+    html.classList.toggle('pause-card', card);
+    pausedTag.classList.toggle('hidden', !(paused && sc === 'player' && !card));
   }, 400);
 
   // ---------- Player controls ----------
@@ -2499,8 +3028,10 @@ function initTV() {
   let epsData = null, epsSeason = 0, epsFocusNow = false; // the episode chooser
   const seekRange = () => { const v = T().video; return v.seekable?.length ? [v.seekable.start(0), v.seekable.end(v.seekable.length - 1)] : null; };
   function seekBy(seconds) {
-    if (T().cast?.state() === 'connected') { T().cast.seekBy(seconds); return; } // steering the TV
     const v = T().video;
+    // Steering the TV only when the picture really is there and not here: a Chromecast session can be joined in the
+    // background (Chrome rejoins the last one) while this page plays, and ⏩ then went to whatever the TV had loaded
+    if (T().cast?.state() === 'connected' && !localPicture()) { T().cast.seekBy(seconds); return; }
     const current = O().state.current;
     const live = !!current && kindOf(current) === 'live';
     const range = live ? seekRange() : null;
@@ -2521,6 +3052,8 @@ function initTV() {
     clearInterval(controlsTick);
     controlsTick = setInterval(paintControlsBar, 500);
   }
+  // Caption tracks often turn up a few seconds into a live channel: the Captions button follows
+  (function hookTracks() { if (!T()?.onTracks) return setTimeout(hookTracks, 500); T().onTracks(() => { if (screen() === 'controls' && !controlsMenu) paintControls(); }); })();
   function closeControls() {
     clearInterval(controlsTick);
     controls.classList.add('hidden');
@@ -2555,6 +3088,10 @@ function initTV() {
       info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z', warn: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
       guide: 'M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z',
       eps: 'M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h9v2H3v-2zm12 0 6 3.5-6 3.5v-7z',
+      star: 'M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.6-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z',
+      fsOn: 'M3 3h7v2H5v5H3V3zm11 0h7v7h-2V5h-5V3zM3 14h2v5h5v2H3v-7zm16 0h2v7h-7v-2h5v-5z',
+      fsOff: 'M8 3h2v7H3V8h5V3zm6 0h2v5h5v2h-7V3zM3 14h7v7H8v-5H3v-2zm11 0h7v2h-5v5h-2v-7z',
+      starOn: 'M12 17.3 18.2 21l-1.6-7.1L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21z',
     };
     const btn = (k, icon, label, extra = '', disabled = false) => `<button class="tvc-btn" data-k="${k}"${disabled ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[icon]}"/></svg><span>${esc(label)}</span>${extra ? `<small>${esc(extra)}</small>` : ''}</button>`;
     const r = seekRange(), canSeek = !live || (r && r[1] - r[0] > 12);
@@ -2618,9 +3155,19 @@ function initTV() {
         ${c.kind === 'episode' && c.seriesId ? btn('eps', 'eps', 'Episodes', `S${pad2(c.season)}E${pad2(c.episode)}`) : ''}
         ${btn('info', silent ? 'warn' : 'info', 'Info', silent ? 'no sound' : '')}
         ${live ? btn('guide', 'guide', 'Guide') : ''}
+        ${WEB && document.documentElement.requestFullscreen ? btn('fs', document.fullscreenElement ? 'fsOff' : 'fsOn', document.fullscreenElement ? 'Exit full' : 'Full screen') : ''}
+        ${live ? btn('fav', T().isFav(c.id) ? 'starOn' : 'star', T().isFav(c.id) ? 'Favorite' : 'Favorite', T().isFav(c.id) ? '★ on' : '') : ''}
       </div></div>`;
     const q = (s) => controls.querySelector(s);
     q('[data-k="primary"]').onclick = () => { T().togglePlay(); paintControls(); controls.querySelector('[data-k="primary"]')?.focus(); };
+    q('[data-k="fs"]')?.addEventListener('click', () => {
+      (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {})
+        .finally(() => setTimeout(() => { paintControls(); controls.querySelector('[data-k="fs"]')?.focus(); }, 120));
+    });
+    q('[data-k="fav"]')?.addEventListener('click', () => {
+      T().toggleFav(c); T().toast(T().isFav(c.id) ? `★ ${c.clean || cleanName(c.name)} added to favorites` : 'Removed from favorites');
+      paintControls(); controls.querySelector('[data-k="fav"]')?.focus();
+    });
     q('[data-k="back"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.max(rg && live ? rg[0] : 0, x.currentTime - 10); paintControlsBar(); };
     q('[data-k="fwd"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.min(rg ? rg[1] : x.duration || x.currentTime + 10, x.currentTime + 10); paintControlsBar(); };
     q('[data-k="audio"]').onclick = () => { controlsMenu = 'audio'; paintControls(); controls.querySelector('.tvc-opt.on, .tvc-opt')?.focus(); };
@@ -2663,10 +3210,14 @@ function initTV() {
   // ---------- A single movie or show ----------
   // Poster and scores on the left; plot, actions and, for a show, seasons and episodes on the right. Everything on it
   // is a button, so ▲▼◀▶ move between them and OK presses.
-  let dItem = null, dData = null, dSeason = null, dSeq = 0;
+  // Below that, the cast (TMDB photos, else the provider's names) and "More like this": TMDB's picks that your
+  // provider has (else the same genre or folder), each opening its own page; Back walks back through them. A show
+  // keeps its episodes in view: Cast and More like this are chips after its seasons.
+  let dItem = null, dData = null, dSeason = null, dSeq = 0, dCast = null, dMore = null, dPanel = 'eps', dStack = [];
   const pad2 = (n) => String(n ?? 0).padStart(2, '0');
-  function openDetail(item) {
-    dItem = item; dData = null; dSeason = null;
+  function openDetail(item, { stack = false } = {}) {
+    if (!stack) dStack = [];
+    dItem = item; dData = null; dSeason = null; dCast = null; dMore = null; dPanel = 'eps';
     const seq = ++dSeq;
     document.documentElement.classList.add('detail-open');
     detail.classList.remove('hidden');
@@ -2675,10 +3226,20 @@ function initTV() {
     syncPicture();
     detail.querySelector('[data-k="primary"]')?.focus();
     T().vod.rating(item);
-    T().vod.details(item).then((d) => { if (seq === dSeq) { dData = d; paintDetail(); } })
-      .catch((e) => { if (seq === dSeq) { dData = e.message; paintDetail(); } });
+    const extras = (d) => {
+      if (seq !== dSeq) return;
+      const info = d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+      const done = (k, v) => { if (seq !== dSeq) return; if (k === 'cast') dCast = v; else dMore = v; paintDetail(); };
+      (T().vod.cast?.(item, info) || Promise.resolve([])).then((c) => done('cast', c)).catch(() => done('cast', []));
+      (T().vod.moreLike?.(item, info, (n, total) => { if (seq === dSeq && !dMore?.items) { dMore = { loading: `Checking your library · ${n} of ${total} folders (once a day)` }; paintDetail(); } }) || Promise.resolve({ items: [] }))
+        .then((m) => done('more', m)).catch((e) => done('more', { items: [], note: `Couldn’t get recommendations: ${e.message}` }));
+    };
+    T().vod.details(item).then((d) => { if (seq === dSeq) { dData = d; paintDetail(); extras(d); } })
+      .catch((e) => { if (seq === dSeq) { dData = e.message; paintDetail(); extras(null); } });
   }
   function closeDetail(viaBack) {
+    if (viaBack && dStack.length) { openDetail(dStack.pop(), { stack: true }); return; } // back to the title you came from
+    dStack = [];
     dSeq++;
     detail.classList.add('hidden');
     document.documentElement.classList.remove('detail-open');
@@ -2706,8 +3267,22 @@ function initTV() {
     ].join('');
     const people = [
       (d.director || item.director || r.director) && `<span><i>Director</i> ${esc(d.director || item.director || r.director)}</span>`,
-      (d.cast || item.cast || r.actors) && `<span><i>Cast</i> ${esc(String(d.cast || item.cast || r.actors).split(',').slice(0, 5).join(', '))}</span>`,
     ].filter(Boolean).join('');
+    // The cast: TMDB's (with photos and parts) once it is in, else the names the provider or OMDb lists
+    const castNames = String(d.cast || item.cast || r.actors || '').split(',').map((x) => x.trim()).filter((x) => x && x !== 'N/A').slice(0, 12);
+    const castList = dCast?.length ? dCast : castNames.map((name) => ({ name, role: '', photo: '' }));
+    const initials = (n) => esc(n.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase());
+    const castHtml = castList.length
+      ? `<div class="tvd-cast">${castList.map((c) => `<div class="tvd-person"><span class="ph">${c.photo ? `<img alt="" src="${esc(c.photo)}" referrerpolicy="no-referrer">` : `<em>${initials(c.name)}</em>`}</span><b>${esc(c.name)}</b>${c.role ? `<small>${esc(c.role)}</small>` : ''}</div>`).join('')}</div>`
+      : `<p class="tvd-note">${dCast === null ? 'Loading the cast…' : 'No cast listed for this title.'}</p>`;
+    const more = dMore?.items || [];
+    const moreHtml = more.length
+      ? `<div class="tvd-more">${more.map((m, k) => {
+        const mr = T().vod.peek(m) || {}, mt = T().vod.title(m), mp = m.logo || mr.poster;
+        return `<button class="tvd-like" data-k="m${k}" data-m="${k}"><span class="pc">${mp ? `<img alt="" src="${esc(mp)}" referrerpolicy="no-referrer">` : ''}<em>${esc(mt.title || m.name)}</em></span><b>${esc(mt.title || m.name)}</b><small>${esc(String(m.year || mt.year || mr.year || ''))}</small></button>`;
+      }).join('')}</div>`
+      : `<p class="tvd-note">${esc(!dMore ? 'Finding titles like this…' : dMore.loading || dMore.note || 'Nothing like this in your library yet.')}</p>`;
+    const moreHead = `More like this${dMore?.local && more.length ? ' <small>from your library</small>' : ''}`;
     const prog = T().vod.progress(item);
     const canResume = !series && prog && prog.t > 30 && prog.t < prog.d - 60;
     let actions = '', lower = '';
@@ -2731,12 +3306,12 @@ function initTV() {
       }
       detail._next = { next, at };
       actions = `<button class="btn" data-k="primary">${esc(label)}</button>`;
-      lower = `<div class="tvd-seasons">${seasons.map((s) => `<button class="tvd-season${s === dSeason ? ' on' : ''}" data-k="s${s}" data-s="${s}">Season ${s}</button>`).join('')}</div>
-        <div class="tvd-eps">${eps.filter((e) => e.season === dSeason).map((ep, k) => {
+      lower = `<div class="tvd-seasons">${seasons.map((s) => `<button class="tvd-season${dPanel === 'eps' && s === dSeason ? ' on' : ''}" data-k="s${s}" data-s="${s}">Season ${s}</button>`).join('')}<button class="tvd-season tvd-panel${dPanel === 'cast' ? ' on' : ''}" data-k="pcast" data-p="cast">Cast</button><button class="tvd-season tvd-panel${dPanel === 'more' ? ' on' : ''}" data-k="pmore" data-p="more">More like this</button></div>
+        ${dPanel === 'cast' ? `<div class="tvd-panel-body">${castHtml}</div>` : dPanel === 'more' ? `<div class="tvd-panel-body">${moreHead !== 'More like this' ? `<h2>${moreHead}</h2>` : ''}${moreHtml}</div>` : `<div class="tvd-eps">${eps.filter((e) => e.season === dSeason).map((ep, k) => {
           const p = T().vod.progress(ep);
           const st = p?.d ? (p.t > p.d - 60 ? 'Watched' : `${fmtDur(p.t)} / ${fmtDur(p.d)}`) : esc(ep.runtime || '');
           return `<button class="tvd-ep" data-k="e${k}" data-e="${eps.indexOf(ep)}"><span class="n">${ep.episode || ''}</span><span class="t"><b>${esc(epTitle(ep, T().vod.title(item).title))}</b>${ep.plot ? `<small>${esc(ep.plot)}</small>` : ''}</span><span class="s">${st}</span><span class="p">▶</span></button>`;
-        }).join('')}</div>`;
+        }).join('')}</div>`}`;
     }
     const fav = T().isFav(item.id);
     detail.innerHTML = `<div class="tvd-card${series ? ' series' : ''}">
@@ -2747,8 +3322,9 @@ function initTV() {
         <div class="tvd-badges">${badges}</div>
         <p class="tvd-plot">${esc(plot)}</p>
         ${series ? '' : `<div class="tvd-people">${people}</div>`}
-        <div class="tvd-actions">${actions}<button class="btn ghost" data-k="fav">${fav ? '★ Favorite' : '☆ Favorite'}</button></div>
+        <div class="tvd-actions">${actions}<button class="btn ghost" data-k="fav">${fav ? '★ Favorite' : '☆ Favorite'}</button>${inContinue(item) ? '<button class="btn ghost" data-k="forget" aria-label="Remove from Continue watching">✕ Remove</button>' : ''}</div>
         ${lower}
+        ${series ? '' : `<section class="tvd-sec"><h2>Cast</h2>${castHtml}</section><section class="tvd-sec"><h2>${moreHead}</h2>${moreHtml}</section>`}
       </div></div>`;
     const img = detail.querySelector('.tvd-poster img');
     if (img) img.onerror = () => img.replaceWith(el('em', '', esc(title || item.name)));
@@ -2759,7 +3335,20 @@ function initTV() {
     };
     q('[data-k="restart"]')?.addEventListener('click', () => playFromDetail(item, 0));
     q('[data-k="fav"]').onclick = () => { T().toggleFav(item); paintDetail(); };
-    for (const b of detail.querySelectorAll('.tvd-season')) b.onclick = () => { dSeason = +b.dataset.s; paintDetail(); detail.querySelector(`[data-k="s${dSeason}"]`)?.focus(); };
+    q('[data-k="forget"]')?.addEventListener('click', () => {
+      const undo = T().vod.forget(item);
+      lastForget = { key: `row:${item.id}`, undo, at: Date.now() };
+      T().toast('Removed from Continue watching');
+      paintDetail(); q('[data-k="fav"]')?.focus();
+    });
+    for (const b of detail.querySelectorAll('.tvd-season')) {
+      b.onclick = () => {
+        if (b.dataset.p) dPanel = b.dataset.p; else { dPanel = 'eps'; dSeason = +b.dataset.s; }
+        paintDetail(); detail.querySelector(`[data-k="${b.dataset.k}"]`)?.focus();
+      };
+    }
+    for (const img of detail.querySelectorAll('.tvd-person img, .tvd-like img')) img.onerror = () => img.remove();
+    for (const b of detail.querySelectorAll('.tvd-like')) b.onclick = () => { dStack.push(dItem); openDetail(more[+b.dataset.m], { stack: true }); };
     for (const b of detail.querySelectorAll('.tvd-ep')) {
       b.onclick = () => { const ep = eps[+b.dataset.e], p = T().vod.progress(ep); playFromDetail(ep, p && p.t > 30 && p.t < p.d - 60 ? p.t : 0); };
     }
@@ -2876,7 +3465,7 @@ function initTV() {
 
   // ---------- Keys ----------
   const FOCUSABLE = 'button, a[href], input, select, textarea, summary, [tabindex], .channel-list li, .gcard';
-  const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && getComputedStyle(e).visibility !== 'hidden'; };
+  const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.tvh-main.drawer .tvh-chips'); };
   // Nearest focusable in a direction; the off-axis gap counts double so rows don't jump to far-away controls.
   function move(root, dx, dy) {
     const cur = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
@@ -2895,8 +3484,11 @@ function initTV() {
       if (score < bestScore) { bestScore = score; best = e; }
     }
     if (best) {
-      best.focus();
-      best.scrollIntoView({ block: dy ? 'center' : 'nearest', inline: 'nearest' });
+      // Posters, tiles and settings glide to the next row instead of jumping (focus alone would jump, so it doesn't
+      // scroll); the live channel list stays instant, it pages in rows as you go
+      const glide = tab !== 'live';
+      best.focus({ preventScroll: glide });
+      best.scrollIntoView({ block: dy && tab !== 'sports' ? 'center' : 'nearest', inline: 'nearest', behavior: glide ? 'smooth' : 'auto' }); // Sports' short columns: no centring, so tops aren't cut
       if (best.classList.contains('tvh-row') && !best.nextElementSibling && shown < listCache.length) addRows();
       else if (best.classList.contains('tvh-row') && shown < listCache.length && !best.nextElementSibling?.nextElementSibling) addRows();
     }
@@ -2924,14 +3516,14 @@ function initTV() {
       } else if (key === 'ArrowUp') (tabsEl.querySelector('.tvh-tab.on') || tabsEl.querySelector('.tvh-tab'))?.focus();
       return true;
     }
-    const tabs = [...tabsEl.querySelectorAll('.tvh-tab'), ...(verEl ? [verEl] : [])];
+    const tabs = [...tabsEl.querySelectorAll('.tvh-tab'), ...(verEl?.isConnected ? [verEl] : [])];
     const toTabs = () => (tabsEl.querySelector('.tvh-tab.on') || tabs[0])?.focus();
     if (tabs.includes(t)) {
       const i = tabs.indexOf(t);
       if (key === 'ArrowLeft') tabs[Math.max(0, i - 1)].focus();
       else if (key === 'ArrowRight') tabs[Math.min(tabs.length - 1, i + 1)].focus();
       else if (key === 'ArrowDown') {
-        if (t.dataset.tab === 'movie' || t.dataset.tab === 'series') goTab(t.dataset.tab);
+        if (tabPending) flushTab(); // ▼ straight away: open the page now
         commitView();
         if (t.dataset.tab === 'phone' && tab === 'phone') chipsEl.querySelector('.tvh-chip.on')?.focus(); // Settings: the sections first
         else focusFirstInBody();
@@ -2946,12 +3538,22 @@ function initTV() {
     }
     if (tab === 'search' && (t?.classList.contains('tvh-search-input') || t?.matches('.tvh-search-form button'))) {
       if (key === 'ArrowDown') {
+        const firstSugg = bodyEl.querySelector('.tvh-typeahead:not([hidden]) .tvh-sugg');
+        if (firstSugg) { firstSugg.focus(); return true; }
         const firstResult = bodyEl.querySelector('.tvh-search-results .tvh-row');
         if (firstResult) firstResult.focus();
         else if (t.classList.contains('tvh-search-input')) bodyEl.querySelector('.tvh-search-form button')?.focus();
         return true;
       }
       if (key === 'ArrowUp' && t.classList.contains('tvh-search-input')) { toTabs(); return true; }
+    }
+    if (tab === 'search' && t?.classList.contains('tvh-sugg')) {
+      const all = [...bodyEl.querySelectorAll('.tvh-sugg')], at = all.indexOf(t);
+      if (key === 'ArrowUp') (all[at - 1] || bodyEl.querySelector('.tvh-search-input'))?.focus();
+      else if (key === 'ArrowDown') (all[at + 1] || bodyEl.querySelector('.tvh-search-results .tvh-row'))?.focus();
+      else if (key === 'ArrowLeft') toTabs();
+      else bodyEl.querySelector('.tvh-search-results .tvh-row')?.focus(); // ▶ jumps to the posters
+      return true;
     }
     // The trending banner: ◀ ▶ step through its titles (◀ from the first one opens the categories), ▼ the posters
     if (t?.classList.contains('tvh-hero')) {
@@ -2981,12 +3583,13 @@ function initTV() {
       }
       if (key === 'ArrowUp' && (grid ? first.offsetTop === t.offsetTop : first === t)) {
         const hero = bodyEl.querySelector('.tvh-hero');
-        if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0 }); } else toTabs();
+        if (hero) { hero.focus({ preventScroll: true }); bodyEl.scrollTo({ top: 0, behavior: 'smooth' }); } else toTabs();
         return true;
       }
-      if (key === 'ArrowUp' && tab === 'search' && first === t) { bodyEl.querySelector('.tvh-search-input')?.focus(); return true; }
-      if (key === 'ArrowDown') {
-        moveRepeated(bodyEl, key, e);
+      if (key === 'ArrowUp' && tab === 'search' && first === t) { const s = [...bodyEl.querySelectorAll('.tvh-typeahead:not([hidden]) .tvh-sugg')].pop(); (s || bodyEl.querySelector('.tvh-search-input'))?.focus(); return true; }
+      // ▲ ▼ stay in the list: from the whole of Home, a category in the folded drawer can be "nearer" than the row above
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        if (moveRepeated(bodyEl, key, e) === false && key === 'ArrowUp') toTabs();
         return true;
       }
       return false;
@@ -2999,7 +3602,21 @@ function initTV() {
     }
     // Sports: arrows move between leagues, games and the game page's channels; above the top is the tab bar
     if (tab === 'sports' && bodyEl.contains(t)) {
-      const [dx, dy] = DIR[key];
+      const [dx, dy] = DIR[key], detail = bodyEl.querySelector('.sp-detail');
+      // The game page: ▲ ▼ go through its Watch buttons, then scroll the rest of it (box score, leaders, facts);
+      // ◀ goes back to the game. With nothing to press on it, ▶ from a game lands on the page itself.
+      if (detail && detail.contains(t)) {
+        if (dx < 0) { (bodyEl.querySelector('.sp-card.on') || bodyEl.querySelector('.sp-card'))?.focus(); return true; }
+        if (dx > 0) { toMini(); return true; }
+        const step = Math.max(80, detail.clientHeight * 0.6);
+        const room = dy > 0 ? detail.scrollHeight - detail.clientHeight - detail.scrollTop : detail.scrollTop;
+        if (t !== detail && move(detail, 0, dy)) return true;
+        if (room > 1) { detail.tabIndex = -1; detail.focus({ preventScroll: true }); detail.scrollBy({ top: dy * step, behavior: 'smooth' }); return true; }
+        const watch = [...detail.querySelectorAll('.sp-watch')];
+        if (dy < 0) { if (t === detail && watch.length) watch[watch.length - 1].focus(); else toTabs(); }
+        return true;
+      }
+      if (dx > 0 && t.closest('.sp-card') && detail && !detail.querySelector('.sp-watch')) { detail.tabIndex = -1; detail.focus({ preventScroll: true }); return true; }
       if (!move(bodyEl, dx, dy)) { if (key === 'ArrowUp') toTabs(); else if (key === 'ArrowRight') toMini(); }
       return true;
     }
@@ -3031,7 +3648,9 @@ function initTV() {
     if (key !== 'ArrowUp' && key !== 'ArrowDown') return move(root, dx, dy);
     if (!e.repeat || heldDirection !== key) { heldDirection = key; heldDirectionAt = Date.now(); }
     const steps = e.repeat && Date.now() - heldDirectionAt > 650 ? 3 : 1;
-    for (let i = 0; i < steps; i++) move(root, dx, dy);
+    let moved = false;
+    for (let i = 0; i < steps; i++) moved = move(root, dx, dy) || moved;
+    return moved;
   }
   const backKey = (k) => k === 'Escape' || k === 'GoBack' || k === 'BrowserBack';
 
@@ -3117,9 +3736,11 @@ function initTV() {
     return false;
   }
 
+  let webFsKey = null; // web: F toggles full screen (set up with the full screen button)
   addEventListener('keydown', (e) => {
     lastKey = Date.now();
     if (synthetic) return;
+    if (webFsKey?.(e)) return;
     // "Leave Tuner?": Back leaves (handled by goBack), anything else keeps watching
     if (exitOpen() && !backKey(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) closeExit(); return; }
 
@@ -3159,12 +3780,24 @@ function initTV() {
       }
       if ((e.key === 'Enter' || (e.key === ' ' && document.activeElement === $('flatStage'))) && !typing) {
         const t = document.activeElement;
+        if (s === 'home' && t?.matches?.('.dash-tile[data-go="resume"]')) {
+          // Press resumes, hold takes it off Continue watching
+          e.preventDefault(); e.stopImmediatePropagation();
+          const hold = () => { if (!holdFired && rowPressed) { holdFired = true; forgetResumeTile(t); } };
+          if (e.repeat) { hold(); return; }
+          holdFired = false;
+          rowPressed = true;
+          armHold(hold);
+          return;
+        }
         if (s === 'home' && t?.classList.contains('tvh-row')) {
           // Press plays, hold favorites.
           e.preventDefault(); e.stopImmediatePropagation();
-          if (e.repeat) { if (!holdFired && rowPressed) { holdFired = true; toggleFavRow(t); } return; }
+          const hold = () => { if (!holdFired && rowPressed && document.activeElement === t) { holdFired = true; toggleFavRow(t); } };
+          if (e.repeat) { hold(); return; }
           holdFired = false;
           rowPressed = true; // the release that follows this press plays the row
+          armHold(hold);
           return;
         }
         // OK on the picture window in the guide: full screen
@@ -3183,7 +3816,14 @@ function initTV() {
       if (k === 'ArrowDown' || k === 'ChannelDown') { e.preventDefault(); e.stopImmediatePropagation(); zapMove(1); return; }
       if (k === 'ArrowLeft') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
       if (k === 'ArrowRight') { e.preventDefault(); e.stopImmediatePropagation(); closeZap(); openHome(); return; }
-      if (k === 'Enter') { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) zapPick(); return; }
+      // OK watches on release; held, it favorites the highlighted channel instead (as in the Live list)
+      if (k === 'Enter') {
+        e.preventDefault(); e.stopImmediatePropagation();
+        const zapHold = () => { if (zapPressed && !zapHeld) { zapHeld = true; const ch = zapList[zapI]; if (ch) { T().toggleFav(ch); T().toast(T().isFav(ch.id) ? `★ ${ch.clean || cleanName(ch.name)} added to favorites` : 'Removed from favorites'); paintZap(); paintCap(); } } };
+        if (!e.repeat) { zapPressed = true; zapHeld = false; armHold(zapHold); return; }
+        zapHold();
+        return;
+      }
     }
     switch (e.key) {
       // ▲ opens the controls; ▼ browses the playing channel's list. Channel buttons still zap directly.
@@ -3224,11 +3864,14 @@ function initTV() {
   addEventListener('keyup', (e) => {
     if (e.key === heldDirection) { heldDirection = ''; heldDirectionAt = 0; }
     if (e.key !== 'Enter') return;
+    clearTimeout(holdTimer);
+    if (zapPressed) { const held = zapHeld; zapPressed = false; zapHeld = false; if (!held && zapOpen()) zapPick(); return; }
     const pressed = rowPressed;
     rowPressed = false;
     // Ignore the release of the press that opened Home: it didn't start on a row.
     if (!pressed || screen() !== 'home') { holdFired = false; return; }
     const t = document.activeElement;
+    if (t?.matches?.('.dash-tile[data-go="resume"]') && !holdFired && !t.classList.contains('gone')) dashGo('resume');
     if (t?.classList.contains('tvh-row') && !holdFired) {
       const ch = listCache[+t.dataset.i];
       if (ch?._day) { showTomorrow = !showTomorrow; if (showTomorrow) sports.wantTomorrow(); computeNow(true); renderChips(); renderBody(false); bodyEl.querySelector('.tvh-row.daybtn')?.focus(); }
@@ -3241,12 +3884,51 @@ function initTV() {
     holdFired = false;
   }, true);
 
+  // Hold OK on a title you're part-way through takes it off Continue watching; holding it again soon after puts it back.
+  // (On any other movie or show, hold OK favorites it.)
+  let lastForget = null; // { key, undo, at }
+  const UNDO_MS = 8000;
+  const inContinue = (it) => { const p = T().vod.progress(it); return !!(p?.d && (kindOf(it) === 'series' || p.t < p.d - 60)); };
+  function forgetToggle(key, item) { // → 'removed' | 'restored' | ''
+    if (lastForget?.key === key && Date.now() - lastForget.at < UNDO_MS) {
+      lastForget.undo(); lastForget = null;
+      T().toast('Back on Continue watching');
+      return 'restored';
+    }
+    if (!inContinue(item) || !T().vod.forget) return '';
+    lastForget = { key, undo: T().vod.forget(item), at: Date.now() };
+    T().toast('Removed from Continue watching · hold OK again to undo');
+    return 'removed';
+  }
+  function forgetResumeTile(tile) {
+    if (lastForget?.key === 'tile' && Date.now() - lastForget.at < UNDO_MS) {
+      forgetToggle('tile');
+      renderBody(false);
+      bodyEl.querySelector('.dash-tile[data-go="resume"]')?.focus({ preventScroll: true });
+      return;
+    }
+    const last = resumeLast();
+    if (!last || forgetToggle('tile', last.it) !== 'removed') return;
+    // The tile stays for a moment, saying so, so a second hold can still undo it
+    tile.classList.add('gone');
+    const sm = tile.querySelector('.dt-resume small');
+    if (sm) sm.textContent = 'Removed · hold OK to undo';
+    setTimeout(() => {
+      if (tab !== 'dash' || screen() !== 'home' || lastForget?.key !== 'tile') return;
+      const was = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
+      renderBody(false);
+      bodyEl.querySelector(`.dash-tile[data-go="${was === 'resume' ? 'resume' : was || ''}"]`)?.focus({ preventScroll: true });
+      if (!bodyEl.contains(document.activeElement)) bodyEl.querySelector('.dash-tile')?.focus({ preventScroll: true });
+    }, UNDO_MS);
+  }
   function toggleFavRow(row) {
     const ch = listCache[+row.dataset.i];
     if (!ch || ch._day || ch._none) return;
+    if ((tab === 'vod' || (tab === 'search' && kindOf(ch) !== 'live')) && forgetToggle(`row:${ch.id}`, ch)) { fillVod(row, ch); return; }
     T().toggleFav(ch._real || ch);
     row.querySelector('.star').style.visibility = T().isFav(ch.id) ? 'visible' : 'hidden';
-    T().toast(T().isFav(ch.id) ? 'Added to favorites' : 'Removed from favorites');
+    T().toast(T().isFav(ch.id) ? '★ Added to favorites' : 'Removed from favorites');
+    paintCap();
     if (tab === 'vod') return;
     if (group === FAV) renderBody();
     else renderChips();
@@ -3325,11 +4007,54 @@ function initTV() {
     const mkBtn = (cls, label, fn) => { const b = el('button', `web-btn ${cls}`, label); b.onclick = fn; document.body.append(b); return b; };
     mkBtn('web-menu', '☰ Menu', () => { if (screen() === 'controls') closeControls(); if (screen() === 'player') openHome({ menu: true }); });
     mkBtn('web-back', '‹ Back', () => goBack());
+    // While a picture fills the window and plays, the pointer, Menu and full screen buttons and the controls bar get
+    // out of the way after 3 s without the mouse moving; moving it brings them back
+    if (!matchMedia('(hover: none)').matches) {
+      let idleTimer = 0;
+      const watching = () => { const v = T()?.video; return !!O()?.state.current && v && !v.paused && (screen() === 'player' || screen() === 'controls'); };
+      const goIdle = () => {
+        if (!watching()) return;
+        html.classList.add('web-idle');
+        if (screen() === 'controls' && !controls.contains(document.activeElement?.closest?.('.tvc-menu') || null)) closeControls();
+      };
+      const wake = () => { html.classList.remove('web-idle'); clearTimeout(idleTimer); idleTimer = setTimeout(goIdle, 3000); };
+      for (const ev of ['mousemove', 'mousedown', 'wheel', 'keydown']) addEventListener(ev, wake, { passive: true, capture: true });
+      document.addEventListener('playing', wake, true);
+      wake();
+    }
+    // Full screen (the browser's own, so the tabs and bars go too): a button by the picture, double-click it, or F
+    if (document.documentElement.requestFullscreen) {
+      const FS_ON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+      const FS_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+      const toggleFs = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+      const fs = el('button', 'web-fs', ''); // on the picture itself, so it is wherever the picture is
+      fs.onclick = (e) => { e.stopPropagation(); toggleFs(); };
+      fs.addEventListener('dblclick', (e) => e.stopPropagation());
+      // The picture's element comes and goes with the player, so the button moves into it whenever something plays
+      const placeFs = () => { const st = $('flatStage'); if (st && fs.parentElement !== st) st.append(fs); };
+      placeFs();
+      document.addEventListener('playing', placeFs, true);
+      document.addEventListener('loadstart', placeFs, true);
+      const paintFs = () => { const on = !!document.fullscreenElement; fs.innerHTML = on ? FS_OFF : FS_ON; fs.title = on ? 'Exit full screen (F)' : 'Full screen (F)'; fs.setAttribute('aria-label', fs.title); html.classList.toggle('web-full', on); };
+      paintFs();
+      document.addEventListener('fullscreenchange', paintFs);
+      document.addEventListener('dblclick', (e) => { if (e.target.closest?.('#flatStage') && !e.target.closest('.web-fs')) { e.preventDefault(); toggleFs(); } });
+      webFsKey = (e) => { // called first by the key handler below, which otherwise swallows letters while browsing
+        if ((e.key !== 'f' && e.key !== 'F') || e.ctrlKey || e.metaKey || e.altKey) return false;
+        const t = e.target;
+        if (t?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName || '')) return false;
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) toggleFs();
+        return true;
+      };
+    }
     const x = el('button', 'tvh-x', '✕ Picture'); x.onclick = () => goBack(); tabsEl.append(x);
     new MutationObserver(() => { if (!tabsEl.contains(x)) tabsEl.append(x); }).observe(tabsEl, { childList: true });
     // Tap the picture for the controls (pause, seek, audio, captions, episodes, guide). In Quest Browser the trigger on
     // live TV opens the guide instead (the picture shrinks into its corner), and on a film the controls.
-    $('flatStage')?.addEventListener('click', () => {
+    // (on the document: the picture's element is replaced when a new stream starts, which dropped a listener on it)
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest?.('#flatStage') || e.target.closest('.web-fs')) return;
       if (miniOn() && (screen() === 'home' || screen() === 'detail')) miniFull();
       else if (screen() === 'home' && guideOn() && tab === 'live' && O().state.current) closeHome();
       else if (QB && screen() === 'player' && O().state.current && !isVod()) openHome();
@@ -3338,8 +4063,8 @@ function initTV() {
     controls.addEventListener('click', (e) => { if (e.target === controls) goBack(); }); // tap outside the bar
     // Swipe up or down on the picture (or scroll over it) for the channel list; again to move through it
     let swipeY = null;
-    $('flatStage')?.addEventListener('touchstart', (e) => { swipeY = screen() === 'player' ? e.touches[0].clientY : null; }, { passive: true });
-    $('flatStage')?.addEventListener('touchend', (e) => {
+    document.addEventListener('touchstart', (e) => { if (!e.target.closest?.('#flatStage')) return; swipeY = screen() === 'player' ? e.touches[0].clientY : null; }, { passive: true });
+    document.addEventListener('touchend', (e) => { if (!e.target.closest?.('#flatStage')) return;
       if (swipeY == null) return;
       const dy = e.changedTouches[0].clientY - swipeY;
       swipeY = null;
@@ -3348,7 +4073,7 @@ function initTV() {
       if (zapOpen()) zapMove(d); else openZap(d);
     }, { passive: true });
     let wheelAt = 0;
-    if (!QB) $('flatStage')?.addEventListener('wheel', (e) => {
+    if (!QB) document.addEventListener('wheel', (e) => { if (!e.target.closest?.('#flatStage')) return;
       if (screen() !== 'player' || isVod() || Math.abs(e.deltaY) < 4) return;
       e.preventDefault();
       if (Date.now() - wheelAt < 160) return;

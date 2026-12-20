@@ -93,6 +93,14 @@ export class StreamPlayer {
     let plans = list.flatMap((source) => orderEngines(source.hint || source.src).map((engine) => ({ source, engine })));
     const wanted = this.sticky?.engine;
     if (wanted && plans.some((p) => p.engine === wanted)) plans = plans.filter((p) => p.engine === wanted);
+    // Straight to the way that last worked with this provider (proxy or not, HLS / .ts / plain address / file type,
+    // engine), instead of waiting out the same failed tries every time: for live channels, and for films and episodes
+    // (a Matroska file the built-in player can't show went to it first, costing the account's one connection)
+    if (!reconnect && !wanted) {
+      const pref = streamPref(list[0]?.hint || list[0]?.src);
+      const i = pref ? plans.findIndex((p) => planShape(p) === pref) : -1;
+      if (i > 0) plans.unshift(...plans.splice(i, 1));
+    }
     if (reconnect && this.lastEngine) {
       const i = plans.findIndex((p) => p.source === list[0] && p.engine === this.lastEngine);
       if (i > 0) plans.unshift(...plans.splice(i, 1));
@@ -103,7 +111,10 @@ export class StreamPlayer {
     const refusedFormats = new Set();
     if (!plans.length) this.report.push(`✗ unsupported format: this browser can’t play ${list[0]?.hint?.split('?')[0].split('.').pop().toUpperCase() || 'this'} files`);
     const deadSources = new Set();
-    for (const [i, { source, engine }] of plans.entries()) {
+    const retried = new Set();
+    let touched = reconnect || !!this.lastPlayedAt; // an earlier try, or the stream just replaced, may still hold the provider's connection
+    for (const [i, plan] of plans.entries()) {
+      const { source, engine } = plan;
       const { src, hint, label } = source;
       if (token !== this.token) return false;
       if (deadSources.has(source) || (directRefused && !label)) continue;
@@ -141,6 +152,7 @@ export class StreamPlayer {
         this.lastEngine = engine;
         this.lastVia = label ? 'proxy' : 'direct';
         this.lastDiagnosis = null;
+        rememberStreamPref(hint || src, planShape({ source, engine }));
         this.lastPlayedAt = Date.now(); // lets a later refusal say whether other streams were working
         this.onStatus(`Playing · ${engine}${label ? ` · ${label}` : ''}`);
         this.log(`▶ playing with ${ENGINE_NAMES[engine]}${label ? ' via proxy' : ''}: ${hint || src}`);
@@ -159,6 +171,17 @@ export class StreamPlayer {
         // every extra try counts against the account.
         // A direct request can be refused just for coming from a browser (its Origin header or
         // user agent), so skip the other direct tries but still give the proxy its turn.
+        // Accounts with one connection answer 401 while the previous try's connection is still open on their side:
+        // once, give it a moment and ask again before calling it a refusal
+        if (/HTTP 401\b/.test(err.message) && touched && !retried.has(plan)) {
+          retried.add(plan);
+          this.log('… 401 right after another request: the provider may still count that one, asking again in 2.5 s');
+          await new Promise((r) => setTimeout(r, 2500));
+          if (token !== this.token) return false;
+          plans.splice(i + 1, 0, plan);
+          continue;
+        }
+        touched = true;
         if (/HTTP (401|403|456|458)\b/.test(err.message)) {
           if (!label && plans.some((p) => p.source.label)) { directRefused = true; continue; }
           // Some accounts may only use one format (e.g. .ts but not HLS): give each format one go.
@@ -167,8 +190,10 @@ export class StreamPlayer {
           if (plans.slice(i + 1).some((p) => p.source.label && !refusedFormats.has(fmt(p.source.hint || p.source.src)))) continue;
           refused = true; break;
         }
-        // Not there at all: other engines would only ask again for the same missing file.
-        if (/HTTP (404|410)\b|manifestParsingError/.test(err.message)) deadSources.add(source);
+        // Not there at all: other engines would only ask again for the same missing file. The same for an address that
+        // never answered, or answered but sent no video: the built-in player and MPEG-TS engine would each wait another
+        // 15 s for nothing (the log had one .m3u8 cost 26 s with hls.js, then 15 s more with the built-in player).
+        if (/HTTP (404|410)\b|manifestParsingError|manifestLoadTimeOut|no response within|no video within/.test(err.message)) deadSources.add(source);
       }
     }
     if (token !== this.token) return false;
@@ -469,6 +494,30 @@ function canContainer(path) {
 // True when no engine in this browser can even try the file (e.g. MKV in Safari).
 export function unsupportedFormat(url) {
   return orderEngines(url).length === 0;
+}
+
+// What worked last per provider (host of the stream address), for live channels: 'proxy|hls|hlsjs' and the like.
+const PREF_KEY = 'tuner.streamPref';
+const formatOf = (u) => {
+  const path = String(u || '').split('?')[0].toLowerCase();
+  if (/\.m3u8?$/.test(path) || String(u).includes('m3u8')) return 'hls';
+  return path.match(/\.(\w{2,4})$/)?.[1] || 'plain'; // ts, mkv, mp4…
+};
+const planShape = ({ source, engine }) => `${source.label ? 'proxy' : 'direct'}|${formatOf(source.hint || source.src)}|${engine}`;
+const hostOfUrl = (u) => { try { return new URL(u).host; } catch { return ''; } };
+function streamPref(url) {
+  try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}')[hostOfUrl(url)]?.shape || null; } catch { return null; }
+}
+function rememberStreamPref(url, shape) {
+  const host = hostOfUrl(url);
+  if (!host) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+    if (all[host]?.shape === shape) return;
+    all[host] = { shape, at: Date.now() };
+    const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 20); // a handful of providers
+    localStorage.setItem(PREF_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch { /* storage blocked: just no shortcut */ }
 }
 
 const ENGINE_NAMES = { hlsjs: 'HLS', mpegts: 'MPEG-TS', native: 'built-in player', mkv: 'MKV remux' };

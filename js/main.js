@@ -2,14 +2,15 @@ import { preferFlat, device } from './device.js';
 import { FlatStage } from './flat-stage.js';
 import { StreamPlayer, setHlsPreference, setBufferLevel, setAirPlay } from './stream.js';
 import { probe, describeProbe } from './diagnose.js';
-import { audit, classifyPlaylistLoad, classifyProblemLine, FAULT_LABELS } from './audit.js';
+import { audit, classifyPlayback, classifyPlaylistLoad, classifyProblemLine, FAULT_LABELS } from './audit.js';
 import { logEvent, trace } from './telemetry.js';
 import { Cast } from './cast.js';
 import { parseM3U, fetchPlaylist, xtreamUrl, parseXtream, maskUrl, playlistKey, xtreamAccount, xtreamAlternates, readBody } from './m3u.js';
 import { XtreamLibrary } from './xtream.js';
 import { cacheGet, cachePut, cacheDelete } from './cache.js';
+import { bellwethers, probeChannel } from './health.js';
 import { FILTER_DEFAULTS, makeFilter, kindOf } from './filter.js';
-import { annotate, localFilter, dedupe, DEFAULT_MARKET } from './normalize.js';
+import { annotate, localFilter, dedupe, DEFAULT_MARKET, cleanName } from './normalize.js';
 import { VERSION } from './version.js';
 import { Account } from './account.js';
 import { Profiles, emptyDoc, canSync, capMeta, mergeProgress, metaRecordFresh, metaPopularityFresh } from './profiles.js';
@@ -246,7 +247,7 @@ function progressKey(item) {
   return item.id;
 }
 // (Falls back to the old per-listing entry for resume points saved before this change.)
-const getProgress = (item) => progress[progressKey(item)] || progress[item.id];
+const getProgress = (item) => { const p = progress[progressKey(item)] || progress[item.id]; return p?.gone ? null : p; }; // gone: taken off Continue watching
 let progressSavedAt = 0;
 let progressSyncedAt = 0;
 
@@ -262,10 +263,12 @@ function saveProgress(force = false) {
   const key = progressKey(ch);
   progress[key] = { t: Math.floor(video.currentTime), d: Math.floor(d), at };
   // Movies keep enough to play again from Continue watching.
-  if (kind === 'movie') progress[key].item = { id: ch.id, url: ch.url, name: ch.name, logo: ch.logo || '', kind: 'movie', year: ch.year || 0, tmdb: ch.tmdb || '' };
+  // (src: the playlist it came from, so another playlist's Continue watching can tell it needs matching by title)
+  const src = state.source?.url || '';
+  if (kind === 'movie') progress[key].item = { id: ch.id, url: ch.url, name: ch.name, logo: ch.logo || '', kind: 'movie', year: ch.year || 0, tmdb: ch.tmdb || '', src };
   // The show's own entry: which episode to continue from, and the show to open.
   if (kind === 'episode' && ch.seriesName) {
-    const show = { id: `xtream-series:${ch.seriesId}`, seriesId: ch.seriesId, name: ch.seriesName, logo: ch.seriesLogo || ch.logo || '', kind: 'series' };
+    const show = { id: `xtream-series:${ch.seriesId}`, seriesId: ch.seriesId, name: ch.seriesName, logo: ch.seriesLogo || ch.logo || '', kind: 'series', src };
     progress[progressKey(show)] = { t: progress[key].t, d: progress[key].d, at, season: ch.season, episode: ch.episode, item: show };
   }
   if (force || at - progressSyncedAt > 60000) {
@@ -281,10 +284,64 @@ function saveProgress(force = false) {
   store.set('progress', progress);
 }
 
+// Takes a title off Continue watching (on every device: a newer "gone" entry wins the merge). Returns an undo.
+function forgetProgress(item) {
+  const keys = [progressKey(item), item.id].filter((k, i, a) => k && progress[k] && a.indexOf(k) === i);
+  const before = Object.fromEntries(keys.map((k) => [k, progress[k]]));
+  const at = Date.now();
+  for (const k of keys) progress[k] = { ...progress[k], t: progress[k].d || 0, at, gone: true };
+  const sync = () => {
+    store.set('progress', progress);
+    const snapshot = { ...progress };
+    profiles.update((doc) => { doc.progress = mergeProgress(doc.progress, snapshot); });
+  };
+  sync();
+  return () => { const now = Date.now(); for (const k of keys) progress[k] = { ...before[k], at: now }; sync(); };
+}
+
 // Where to pick a film up again: mid-way through only (not the first half minute or the credits).
 function resumePoint(ch) {
   const p = getProgress(ch);
   return p && p.t > 30 && p.t < p.d - 60 ? p.t : 0;
+}
+
+// Shows one caption track: 'off', 'h<i>' (hls.js subtitle track) or 'n<i>' (a text track on the video, e.g. CEA-608)
+function applyText(key) {
+  const hls = player.hls;
+
+  [...video.textTracks].forEach((t) => { if (t.kind === 'captions' || t.kind === 'subtitles') t.mode = 'disabled'; });
+  if (key === 'off') { if (hls?.subtitleTracks?.length) hls.subtitleTrack = -1; return; }
+  const i = +key.slice(1);
+  if (key[0] === 'h' && hls) { hls.subtitleDisplay = true; hls.subtitleTrack = i; }
+  else if (video.textTracks[i]) video.textTracks[i].mode = 'showing';
+}
+
+// Captions on: when a stream's caption tracks turn up (live CEA-608 arrives a few seconds in), switch one on by itself
+const trackListeners = new Set();
+let captionsTimer = 0;
+function tracksChanged() {
+  clearTimeout(captionsTimer);
+  captionsTimer = setTimeout(() => {
+    const pref = store.get('captions', { on: false });
+    if (pref.on) {
+      const hls = player.hls, h = hls?.subtitleTracks || [];
+      const anyOn = (hls && hls.subtitleTrack >= 0) || [...video.textTracks].some((t) => (t.kind === 'captions' || t.kind === 'subtitles') && t.mode === 'showing');
+      if (!anyOn) {
+        const want = (l) => !pref.lang || !l || String(l).toLowerCase().startsWith(String(pref.lang).toLowerCase().slice(0, 2));
+        let k = h.findIndex((t) => want(t.lang)), key = '';
+        if (k >= 0) key = `h${k}`;
+        else if (h.length) key = 'h0';
+        else {
+          const nat = [...video.textTracks];
+          k = nat.findIndex((t) => t.kind === 'captions' && want(t.language));
+          if (k < 0) k = nat.findIndex((t) => t.kind === 'captions' || t.kind === 'subtitles');
+          if (k >= 0) key = `n${k}`;
+        }
+        if (key) applyText(key);
+      }
+    }
+    for (const f of trackListeners) { try { f(); } catch { /* a listener's problem */ } }
+  }, 250);
 }
 
 // ---------- Gallery (movies & series) ----------
@@ -369,13 +426,39 @@ function catalogIndex(kind, onProgress) {
   return promise;
 }
 
-async function moreLike(item, details, onProgress) {
+// Without TMDB (no key, or none of its picks are here): titles from the same genre, else the same folder, best rated
+// first, so a title page still has somewhere to go next.
+function localLike(item, index, limit = 18) {
+  const words = (g) => String(g || '').toLowerCase().split(/[,/&|]+/).map((w) => w.trim()).filter(Boolean);
+  const mine = new Set(words(item.genre));
+  const base = parseTitle(item.name).title.toLowerCase();
+  const scored = [];
+  for (const it of index.items) {
+    if (it.id === item.id || parseTitle(it.name).title.toLowerCase() === base) continue;
+    const shared = words(it.genre).filter((w) => mine.has(w)).length;
+    const score = shared * 2 + (item.group && it.group === item.group ? 1 : 0);
+    if (score) scored.push({ it, score });
+  }
+  return scored.sort((a, b) => b.score - a.score || (+b.it.rating || 0) - (+a.it.rating || 0) || (b.it.year || 0) - (a.it.year || 0))
+    .slice(0, limit).map((x) => x.it);
+}
+
+async function moreLike(item, details, onProgress, { local = false } = {}) {
+  if (local && !similar.enabled()) {
+    const kind = kindOf(item) === 'series' ? 'series' : 'movie';
+    const items = localLike({ ...item, genre: details.genre || item.genre }, await catalogIndex(kind, onProgress));
+    return { items, note: items.length ? '' : 'Nothing similar found in your library yet.', local: true };
+  }
   if (!similar.enabled()) return { items: [], note: 'Add a free TMDB key in Settings → Account & sync to see recommendations.' };
   const kind = kindOf(item) === 'series' ? 'series' : 'movie';
   const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
   if (!ref) return { items: [], note: 'TMDB doesn’t know this title, so there are no recommendations.' };
   const [recs, index] = await Promise.all([similar.recommendations(ref), catalogIndex(kind, onProgress)]);
   const items = matchCatalog(recs, index, item.id);
+  if (!items.length && local) {
+    const near = localLike({ ...item, genre: details.genre || item.genre }, index);
+    if (near.length) return { items: near, note: '', local: true };
+  }
   return {
     items,
     note: items.length ? '' : recs.length ? `None of TMDB’s ${recs.length} recommendations are on your provider${state.xlib && settings.contentFilter.on ? ' (in the categories your content filter keeps)' : ''}.` : 'TMDB has no recommendations for this title yet.',
@@ -434,9 +517,40 @@ async function trendingFor(kind, items) {
   }));
 }
 
+// Movies and Shows' "Trending" order: id → place in this week's TMDB trending list (60 titles), for the titles of
+// `items` that are on it. Empty without a TMDB key.
+async function trendingRanks(kind, items) {
+  if (!similar.enabled()) return new Map();
+  const list = await similar.trending(kind === 'series' ? 'tv' : 'movie');
+  if (trendIndex.items !== items || trendIndex.n !== items.length) trendIndex = { items, n: items.length, index: indexCatalog(items) };
+  return new Map(matchTrending(list, trendIndex.index, list.length).map(({ item }, i) => [item.id, i]));
+}
+
 // Playlists without the Xtream API: categories are the groups of that kind.
 const galleryGroups = (kind) => [...new Set(state.library.filter((c) => kindOf(c) === kind).map((c) => c.group))]
   .sort((a, b) => a.localeCompare(b)).map((g) => ({ id: g, name: g }));
+
+// The full movie/show list is kept in IndexedDB per playlist, so search has it at once after a restart.
+// Older than 6 h, the saved copy still answers and a fresh one downloads quietly for next time.
+const FULL_LIST_TTL = 6 * 3600 * 1000;
+const fullListKey = (lib, kind) => state.source?.url && `vod-all:${kind}:${playlistKey(state.source.url)}`;
+async function savedFullList(lib, kind) {
+  const key = fullListKey(lib, kind);
+  const saved = key && await cacheGet(key);
+  if (!Array.isArray(saved?.items) || state.xlib !== lib) return null;
+  lib.everything ??= {};
+  lib.everything[kind] = saved.items;
+  if (Date.now() - (saved.at || 0) > FULL_LIST_TTL) {
+    const quiet = Object.create(Object.getPrototypeOf(lib), Object.getOwnPropertyDescriptors(lib)); // same login, own session copy
+    quiet.everything = {};
+    quiet.all(kind).then((fresh) => cachePut(key, { at: Date.now(), items: fresh })).catch(() => {});
+  }
+  return saved.items;
+}
+function saveFullList(lib, kind, items) {
+  const key = fullListKey(lib, kind);
+  if (key && items?.length) cachePut(key, { at: Date.now(), items });
+}
 
 // Every movie/series of a kind, for searching across categories. Honours the content filter.
 async function allOfKind(kind, onProgress) {
@@ -448,8 +562,12 @@ async function allOfKind(kind, onProgress) {
   let itemCount = 0;
   let failed = false;
   try {
-    if (!onProgress) showLoading('Loading the full list to search it…');
-    items = await lib.all(kind, onProgress || ((p) => showLoading(`Loading the full list · ${mb(p.received)}`)));
+    items = lib.everything?.[kind] || await savedFullList(lib, kind);
+    if (!items) {
+      if (!onProgress) showLoading('Loading the full list to search it…');
+      items = await lib.all(kind, onProgress || ((p) => showLoading(`Loading the full list · ${mb(p.received)}`)));
+      saveFullList(lib, kind, items);
+    }
     const allowed = new Set(vodCategories(kind).map((c) => c.id));
     const filtered = items.filter((i) => allowed.has(i.catId));
     itemCount = filtered.length;
@@ -526,7 +644,7 @@ const gallery = new GalleryView($('gallery'), {
   progress: getProgress,
   // Part-way films (or shows, for the Shows tab), newest first.
   continueList: (kind) => Object.values(progress)
-    .filter((p) => p.item?.kind === kind && p.d && (kind === 'series' || p.t < p.d - 60))
+    .filter((p) => p.item?.kind === kind && p.d && !p.gone && (kind === 'series' || p.t < p.d - 60))
     .sort((a, b) => b.at - a.at)
     .slice(0, 20)
     .map((p) => ({ item: p.item, p })),
@@ -600,6 +718,10 @@ const player = new StreamPlayer(video, {
     else if (state.current) offerExternal(state.current, e);
   },
 });
+// Caption tracks turning up (see tracksChanged)
+video.textTracks.addEventListener?.('addtrack', tracksChanged);
+video.addEventListener('loadedmetadata', tracksChanged);
+setInterval(() => { if (player.hls?.subtitleTracks?.length && !player.hls._tunerSeen) { player.hls._tunerSeen = true; tracksChanged(); } }, 2000);
 
 // ---------- Helpers ----------
 let toastTimer;
@@ -799,6 +921,106 @@ async function explainRefusal(report, info) {
   toast(msg, true);
 }
 
+// ---------- Playlist health ----------
+let healthQueue = Promise.resolve();
+async function testPlaylist(url, onStep = () => {}) {
+  const xt = parseXtream(url);
+  const out = { results: [] };
+  const plMeta = profiles.doc.playlists.find((p) => playlistKey(p.url) === playlistKey(url)) || { url, name: hostOf(xt?.server || url) };
+  const recordSkip = (skipped, fault = 'provider', code = 'test-skipped') => {
+    audit.recordLoad(plMeta, { ok: false, error: skipped, fault, code });
+    return { ...out, skipped };
+  };
+  if (xt) {
+    secrets.add(xt.password);
+    try {
+      const a = out.account = await xtreamAccount(xt, proxyPlan(xt.server) === 'direct' ? undefined : proxied);
+      if (!/^active$/i.test(a.status)) return recordSkip(`account ${a.status}`, 'provider', 'account-inactive');
+      if (a.expires && a.expires < Date.now()) return recordSkip('account expired', 'provider', 'account-expired');
+    } catch (err) {
+      if (/HTTP 40[13]/.test(err.message)) return recordSkip(`login refused (${err.message})`, 'provider', 'playlist-auth');
+    }
+  }
+  // What is playing from this playlist right now is the best test there is, and testing beside it would use a second stream.
+  const showing = state.source?.url && playlistKey(state.source.url) === playlistKey(url);
+  if (showing && state.current && kindOf(state.current) === 'live' && !video.paused && video.readyState >= 2) {
+    return { ...out, results: [{ channel: state.current.name, ok: true, playing: true, ms: 0 }] };
+  }
+  if (xt && out.account?.max != null && out.account.active >= out.account.max) return recordSkip('every stream in use', 'provider', 'account-limit');
+  let channels = showing && state.channels.length ? state.channels : (await cacheGet(playlistKey(url)).catch(() => null))?.channels;
+  if (!channels?.length) {
+    onStep('Downloading its channel list…');
+    try { channels = await downloadForTest(url, xt); } catch (err) {
+      const diag = classifyPlaylistLoad(err);
+      return recordSkip(`couldn’t download the channel list (${err.message})`, diag.fault, diag.code);
+    }
+    if (!channels?.length) return recordSkip('the playlist has no channels', 'provider', 'playlist-empty');
+  }
+  onStep('Testing a channel…');
+  const picks = bellwethers(channels, 2);
+  for (const ch of picks) {
+    const r = await probeChannel(streamCandidates(ch, url, { dupes: false }), { timeout: 7000 });
+    const chName = cleanName(ch.name, ch.group);
+    out.results.push({ channel: chName, ...r });
+    if (r.ok) {
+      audit.recordPlay(plMeta, { channel: chName, ok: true, durationMs: r.ms, via: r.via || '' });
+      break;
+    }
+    const diag = classifyPlayback({
+      probes: [{
+        status: r.status || 0,
+        upstream: r.status ? String(r.status) : '',
+        proxyError: r.proxyError || '',
+        error: r.why === 'timeout' ? 'no data within 7s' : r.blocked ? 'request blocked or failed' : '',
+        content: r.why === 'no video' ? { kind: 'empty' }
+          : r.why === 'a web page, not video' ? { kind: 'HTML page (not video)', message: '' }
+            : r.why === 'not a stream' || r.why === 'empty stream list' ? { kind: 'text (not video)', message: r.why }
+              : null,
+      }],
+    });
+    audit.recordPlay(plMeta, { channel: chName, ok: false, via: r.via || '', fault: diag.fault, code: diag.code, summary: `Test: ${r.why}` });
+    if (r.why === 'timeout') break; // a stalled provider would only stall again
+  }
+  logEvent('health', `${out.results.some((r) => r.ok) ? '✓' : '✗'} ${hostOf(xt?.server || url)}`, {
+    playlist: plMeta.name,
+    tried: out.results.map((r) => `${r.channel}: ${r.ok ? 'plays' : r.why} (${r.via}, ${r.ms} ms)`),
+    connections: out.account ? `${out.account.active ?? '?'} of ${out.account.max ?? '?'}` : null,
+  }, { dedupe: false });
+  return out;
+}
+
+// A playlist that was never opened: its live channels, downloaded in the background without touching what is showing,
+// and saved like an ordinary load so opening it later is instant.
+async function downloadForTest(url, xt) {
+  const key = playlistKey(url);
+  const name = profiles.doc.playlists.find((p) => playlistKey(p.url) === key)?.name || hostOf(xt?.server || url);
+  if (xt) {
+    const lib = new XtreamLibrary(xt, fetchJsonSmart);
+    let ok = false;
+    try { await lib.init({ prefetchLive: true }); ok = true; } catch (err) { if (err.status === 401 || /refused the login/.test(err.message)) throw err; }
+    if (ok) {
+      const channels = await lib.live(null);
+      annotate(channels);
+      cachePut(key, { url, name, savedAt: Date.now(), channels, xtream: { cats: lib.cats, streamBase: lib.streamBase, liveLoaded: 'all' } });
+      return channels;
+    }
+    // No usable player_api: the classic get.php playlist, as loading does
+  }
+  const plan = proxyPlan(url);
+  let channels;
+  if (plan === 'proxy-first') channels = await fetchPlaylist(url, { proxify: proxied });
+  else {
+    try { channels = await fetchPlaylist(url); } catch (err) {
+      if (!err.blocked || plan !== 'proxy-fallback') throw err;
+      channels = await fetchPlaylist(url, { proxify: proxied });
+      markBlocked(url);
+    }
+  }
+  annotate(channels);
+  cachePut(key, { url, name, savedAt: Date.now(), channels, tvgUrl: channels.tvgUrl });
+  return channels;
+}
+
 // ---------- CORS proxy ----------
 // server.js (same origin) or a remote proxy (server.js elsewhere, proxy/worker.js on
 // Cloudflare) exposes <base>?url=…. When one is reachable, sources the
@@ -845,17 +1067,22 @@ function markBlocked(url) {
 // need to guess at an HLS version of the film first.
 const canRemux = (url) => /\.mkv(\?|$)/i.test(url) && !!(window.ManagedMediaSource || window.MediaSource);
 
-function streamCandidates(ch) {
-  // HLS first: it's what Xtream web players use, works with hls.js everywhere, and uses
-  // short requests instead of one long TS connection that counts against account limits.
-  const xt = state.source?.url && parseXtream(state.source.url);
+function streamCandidates(ch, sourceUrl = state.source?.url, { dupes = true } = {}) {
+  // Xtream live channels also have .m3u8 and .ts addresses; which goes first is decided below.
+  const xt = sourceUrl && parseXtream(sourceUrl);
   const kind = kindOf(ch);
   // Movies/episodes: some panels also serve an HLS version, which every browser can play.
   const own = ch.alts || (xt && kind === 'live' ? xtreamAlternates(ch.url, xt)
     : xt && (kind === 'movie' || kind === 'episode') && !canRemux(ch.url) ? [ch.url.replace(/\.\w+$/, '.m3u8')].filter((u) => u !== ch.url) : []);
   // Copies of the same station that were merged into this one (other folders, other qualities): last resorts.
-  const dupeUrls = (ch.dupes || []).map((d) => d.url).filter((u) => u !== ch.url);
-  const urls = [...[ch.url, ...own].sort((a, b) => isHls(b) - isHls(a)), ...dupeUrls];
+  const dupeUrls = dupes ? (ch.dupes || []).map((d) => d.url).filter((u) => u !== ch.url) : [];
+  // Live: the plain stream first wherever mpegts.js can play it (Chrome, the TV, Quest Browser). It shows a picture as
+  // soon as the first bytes arrive, where HLS waits for a whole segment, and some panels' .m3u8 never answers through
+  // the proxy: the playback log had first pictures taking 42 s on the TV (15 s waiting on the .m3u8 with hls.js, 15 s
+  // more with the built-in player) against 1 to 3 s for the plain stream. HLS stays first where mpegts.js can't run
+  // (iPhone, iPad). Whatever works is remembered per provider (js/stream.js), so this only decides the first try.
+  const tsFirst = kind === 'live' && !!window.mpegts?.getFeatureList?.().mseLivePlayback;
+  const urls = [...[ch.url, ...own].sort((a, b) => (tsFirst ? isHls(a) - isHls(b) : isHls(b) - isHls(a))), ...dupeUrls];
   const direct = urls.filter((u) => !isMixed(u)).map((u) => ({ src: u, hint: u }));
   const via = urls.map((u) => ({ src: proxied(u), hint: u, label: 'proxy' }));
   switch (proxyPlan(ch.url)) {
@@ -915,7 +1142,8 @@ let accountTimer = 0;
 video.addEventListener('playing', () => { clearTimeout(accountTimer); accountTimer = setTimeout(() => showAccount(state.source, { quiet: true }), 6000); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) showAccount(state.source, { quiet: true }); });
 
-function setChannels(channels, label, source = null, tid = 0) {
+// keepView: a background refresh of the same playlist, so the open group stays (rebuildGroups drops it if it's gone)
+function setChannels(channels, label, source = null, tid = 0, { keepView = false } = {}) {
   const t0 = performance.now();
   libraryRevision++;
   annotate(channels); // once per playlist; the result is saved with the cached copy
@@ -926,7 +1154,7 @@ function setChannels(channels, label, source = null, tid = 0) {
   $('channelsTab').classList.toggle('hidden', guide.available());
   $('refreshList').classList.toggle('hidden', !source?.url);
   state.channels = channels;
-  state.group = '';
+  if (!keepView) state.group = '';
   rebuildLibrary();
   // Started before the list came in (a resume at start-up): adopt the list's copy of the channel, so the guide, the
   // channel list and the favourites recognise what's playing
@@ -976,7 +1204,33 @@ const ago = (t) => {
 // fresh=true always downloads (Load button, ↻ refresh).
 // If the page reloads mid-load (iPad Safari does that when a tab runs out of memory), the
 // marker survives and the next start doesn't retry automatically: no reload loop.
-async function loadPlaylistUrl(url, name, opts = {}) {
+// A second request for a playlist that is already loading joins that load instead of starting another (two at once
+// doubled the wait, and the second could fail half-way when the first replaced the Xtream library under it).
+const loadsInFlight = new Map(); // playlist key → promise
+function loadPlaylistUrl(url, name, opts = {}) {
+  const k = playlistKey(url);
+  if (loadsInFlight.has(k)) return loadsInFlight.get(k);
+  const p = loadPlaylistTimed(url, name, opts).finally(() => loadsInFlight.delete(k));
+  loadsInFlight.set(k, p);
+  return p;
+}
+
+// After a saved copy is on screen, download the playlist again without the loading screen and swap the new list in
+// if the same playlist is still showing. A failure is only logged: the saved copy stays.
+const SAVED_COPY_REFRESH = 6 * 3600 * 1000;
+const refreshing = new Set();
+function refreshInBackground(url, name) {
+  const k = playlistKey(url);
+  if (refreshing.has(k)) return;
+  refreshing.add(k);
+  const tid = trace.start(`${name || hostOf(url) || 'playlist'} (background)`, { fresh: true, xtream: !!parseXtream(url) });
+  loadPlaylistInner(url, name, { fresh: true, quiet: true, tid })
+    .then(() => trace.end(tid, 'done', { channels: state.library.length }), (err) => trace.end(tid, 'threw', { error: err?.message }))
+    .finally(() => refreshing.delete(k));
+}
+const savedCopyNote = (savedAt, updating) => (updating ? `Saved copy from ${ago(savedAt)} · updating…` : `Saved copy from ${ago(savedAt)} · ↻ to update`);
+
+async function loadPlaylistTimed(url, name, opts = {}) {
   const started = performance.now();
   store.set('loadingSince', { url, name, at: Date.now() });
   const tid = trace.start(name || hostOf(url) || 'playlist', { fresh: opts.fresh !== false, xtream: !!parseXtream(url), showing: state.source?.name || null, channelsNow: state.library.length });
@@ -992,7 +1246,9 @@ async function loadPlaylistUrl(url, name, opts = {}) {
   }
 }
 
-async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
+// quiet: a background refresh (no loading screen, no error toast; applied only while this playlist is still showing).
+// revalidate: show the saved copy straight away, whatever its age, and refresh it in the background.
+async function loadPlaylistInner(url, name, { fresh = true, quiet = false, revalidate = false, tid } = {}) {
   const xt = parseXtream(url);
   if (xt) {
     secrets.add(xt.password);
@@ -1003,28 +1259,31 @@ async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
   }
   name = name || hostOf(url) || 'Playlist';
   const key = playlistKey(url);
-  if (xt && await loadXtream(url, name, xt, key, fresh, tid)) return;
+  if (xt && await loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid)) return;
   if (xt) trace.step(tid, 'xtream API unusable: using get.php');
-  state.xlib = null;
+  if (!quiet) state.xlib = null;
   if (!fresh) {
     const cached = await cacheGet(key);
-    // The TV has no ↻ button, so a saved copy there only counts while it's fresh.
-    const stale = isTV && cached && Date.now() - cached.savedAt > TV_MAX_COPY_AGE;
-    if (cached?.channels?.length && !stale) {
-      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000) });
+    if (cached?.channels?.length) {
+      // An old copy (or one picked in Settings) shows at once and is brought up to date in the background, instead of
+      // making you wait for the whole download.
+      const update = revalidate || Date.now() - cached.savedAt > (isTV ? TV_MAX_COPY_AGE : SAVED_COPY_REFRESH);
+      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000), update });
       setChannels(cached.channels, name, { url, name, savedAt: cached.savedAt, tvgUrl: cached.tvgUrl });
       setLast({ url, name });
-      rememberPlaylist(name, url, false);
-      setStatus(`Saved copy from ${ago(cached.savedAt)} · ↻ to update`);
+      rememberPlaylist(name, url, revalidate);
+      setStatus(savedCopyNote(cached.savedAt, update));
+      if (update) refreshInBackground(url, name);
       return;
     }
   }
+  const ui = quietUi(quiet);
   const statusBefore = loading.active ? '' : state.status;
-  showLoading(`Connecting to ${name}…`);
+  ui.showLoading(`Connecting to ${name}…`);
   const plan = proxyPlan(url);
   const onProgress = ({ received = 0, total = 0, rate = 0, channels: channelsSoFar = 0 }) => {
     const size = total ? `${mb(received)} of ${mb(total)}` : mb(received);
-    showLoading(`Downloading playlist · ${size}${rate ? ` · ${mb(rate)}/s` : ''}${channelsSoFar ? ` · ${channelsSoFar.toLocaleString()} channels` : ''}`, total ? received / total : null);
+    ui.showLoading(`Downloading playlist · ${size}${rate ? ` · ${mb(rate)}/s` : ''}${channelsSoFar ? ` · ${channelsSoFar.toLocaleString()} channels` : ''}`, total ? received / total : null);
   };
   const viaProxy = { proxify: proxied, onProgress };
   trace.step(tid, 'download', { plan });
@@ -1037,7 +1296,7 @@ async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
         channels = await fetchPlaylist(url, { onProgress });
       } catch (err) {
         if (!err.blocked || plan !== 'proxy-fallback') throw err;
-        showLoading('Direct access blocked, retrying through the proxy…');
+        ui.showLoading('Direct access blocked, retrying through the proxy…');
         channels = await fetchPlaylist(url, viaProxy);
         markBlocked(url);
       }
@@ -1050,54 +1309,79 @@ async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
     trace.step(tid, 'downloaded', { channels: channels.length, viaProxy: proxy.blockedHosts.has(hostOf(url)) });
     const savedAt = Date.now();
     audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
-    setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid);
     cachePut(key, { url, name, savedAt, channels, tvgUrl: channels.tvgUrl });
+    if (quiet) { applyRefreshed(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid); return; }
+    setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid);
     setLast({ url, name });
     rememberPlaylist(name, url, fresh);
     hideLoading();
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
-    hideLoading();
+    ui.hideLoading();
     const diag = classifyPlaylistLoad(err);
     audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
     logEvent('playlist', `✗ load failed ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || null, error: err.message }, { dedupe: false });
     trace.step(tid, 'failed', { error: err.message, status: err.status, fault: diag.fault, code: diag.code });
+    if (quiet) { if (state.source?.url === url && /updating…$/.test(state.status)) setStatus(savedCopyNote(state.source.savedAt, false)); return; }
     const msg = `Couldn’t load playlist (${FAULT_LABELS[diag.fault]}): ${err.message}`;
     setStatus(msg);
     toast(msg, true);
   }
 }
 
+const quietUi = (quiet) => (quiet ? { showLoading() {}, hideLoading() {} } : { showLoading, hideLoading });
+
+// A background refresh finished: swap the new list in if the same playlist is still showing and something changed.
+// The open group, the playing channel and the place in the list stay where they are.
+function applyRefreshed(channels, name, source, tid) {
+  if (state.source?.url !== source.url) { trace.step(tid, 'moved on: not applied'); return false; }
+  const same = state.channels.length === channels.length && state.channels.every((c, i) => c.id === channels[i].id && c.name === channels[i].name);
+  if (same) {
+    state.source = { ...state.source, savedAt: source.savedAt };
+    trace.step(tid, 'no change');
+  } else {
+    setChannels(channels, name, source, tid, { keepView: true });
+  }
+  if (/updating…$/.test(state.status)) setStatus(`Up to date · ${channels.length.toLocaleString()} channels`);
+  return true;
+}
+
 // ---------- Xtream API ----------
 // Returns true when handled (loaded, or failed with a message); false to fall back to get.php.
-async function loadXtream(url, name, xt, key, fresh, tid) {
+async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid) {
   const lib = new XtreamLibrary(xt, fetchJsonSmart);
   if (!fresh) {
     const cached = await cacheGet(key);
-    if (cached?.xtream && cached.channels && !(isTV && Date.now() - cached.savedAt > TV_MAX_COPY_AGE)) {
+    if (cached?.xtream && cached.channels) {
+      const update = revalidate || Date.now() - cached.savedAt > (isTV ? TV_MAX_COPY_AGE : SAVED_COPY_REFRESH);
       Object.assign(lib, {
         cats: cached.xtream.cats,
         streamBase: cached.xtream.streamBase,
         liveLoaded: cached.xtream.liveLoaded === 'all' ? 'all' : new Set(cached.xtream.liveLoaded || []),
       });
       state.xlib = lib;
-      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000) });
+      trace.step(tid, 'saved copy', { channels: cached.channels.length, ageMin: Math.round((Date.now() - cached.savedAt) / 60000), update });
       setChannels(cached.channels, name, { url, name, savedAt: cached.savedAt }, tid);
       setLast({ url, name });
-      rememberPlaylist(name, url, false);
-      setStatus(`Saved copy from ${ago(cached.savedAt)} · ↻ to update`);
-      ensureLiveCoverage();
+      rememberPlaylist(name, url, revalidate);
+      setStatus(savedCopyNote(cached.savedAt, update));
+      if (update) refreshInBackground(url, name);
+      else ensureLiveCoverage();
       return true;
     }
   }
+  const ui = quietUi(quiet);
   const statusBefore = loading.active ? '' : state.status;
-  showLoading(`Connecting to ${name}…`);
+  ui.showLoading(`Connecting to ${name}…`);
   trace.step(tid, 'xtream login');
+  // With no content filter every live channel is wanted, so that download (the slow part) starts alongside the
+  // categories instead of after them.
   try {
-    await lib.init();
+    await lib.init({ prefetchLive: !settings.contentFilter.on });
     trace.step(tid, 'xtream categories', { live: lib.cats.live.length, movie: lib.cats.movie.length, series: lib.cats.series.length });
   } catch (err) {
     trace.step(tid, 'xtream login failed', { error: err.message, status: err.status });
+    if (quiet) { ui.hideLoading(); return true; } // keep the saved copy
     if (/refused the login/.test(err.message) || err.status === 401) {
       hideLoading();
       const diag = classifyPlaylistLoad(err);
@@ -1113,15 +1397,24 @@ async function loadXtream(url, name, xt, key, fresh, tid) {
   // An API that answers but lists nothing is broken or locked down; the playlist may still work.
   if (!lib.cats.live.length && !lib.cats.movie.length && !lib.cats.series.length) return false;
   try {
-    state.xlib = lib;
+    if (!quiet) state.xlib = lib;
     const cats = liveCategoriesWanted(lib);
-    showLoading(cats ? `Loading live channels · 0 of ${cats.length} categories` : 'Downloading live channels…', cats ? 0 : null);
+    ui.showLoading(cats ? `Loading live channels · 0 of ${cats.length} categories` : 'Downloading live channels…', cats ? 0 : null);
     const channels = await lib.live(cats, (p) => (p.phase === 'categories'
-      ? showLoading(`Loading live channels · ${p.done} of ${p.total} categories`, p.done / p.total)
-      : showLoading(`Downloading live channels · ${mb(p.received)}`, null)));
+      ? ui.showLoading(`Loading live channels · ${p.done} of ${p.total} categories`, p.done / p.total)
+      : ui.showLoading(`Downloading live channels · ${mb(p.received)}`, null)));
     trace.step(tid, 'xtream live channels', { channels: channels.length, categories: cats ? cats.length : 'all' });
     const savedAt = Date.now();
     audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
+    if (quiet) {
+      if (state.source?.url !== url) { trace.step(tid, 'moved on: not applied'); return true; }
+      // Keep the films and series already opened from the old library; take the new live list and categories.
+      if (state.xlib) Object.assign(state.xlib, { cats: lib.cats, streamBase: lib.streamBase, liveLoaded: lib.liveLoaded, account: lib.account });
+      else state.xlib = lib;
+      applyRefreshed(channels, name, { url, name, savedAt }, tid);
+      saveXtreamCache(key, url, name, savedAt);
+      return true;
+    }
     setChannels(channels, name, { url, name, savedAt }, tid);
     saveXtreamCache(key, url, name, savedAt);
     setLast({ url, name });
@@ -1129,11 +1422,12 @@ async function loadXtream(url, name, xt, key, fresh, tid) {
     hideLoading();
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
-    hideLoading();
+    ui.hideLoading();
     const diag = classifyPlaylistLoad(err);
     audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
     logEvent('playlist', `✗ live channels failed ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || null, error: err.message }, { dedupe: false });
     trace.step(tid, 'xtream live failed', { error: err.message, fault: diag.fault, code: diag.code });
+    if (quiet) { if (state.source?.url === url && /updating…$/.test(state.status)) setStatus(savedCopyNote(state.source.savedAt, false)); return true; }
     const msg = `Couldn’t load live channels (${FAULT_LABELS[diag.fault]}): ${err.message}`;
     setStatus(msg);
     toast(msg, true);
@@ -1145,7 +1439,7 @@ function saveXtreamCache(key, url, name, savedAt = Date.now()) {
   const lib = state.xlib;
   cachePut(key, {
     url, name, savedAt, channels: state.channels,
-    xtream: { cats: lib.cats, streamBase: lib.streamBase, liveLoaded: lib.liveLoaded === 'all' ? 'all' : [...lib.liveLoaded] },
+    xtream: { cats: lib.cats, streamBase: lib.streamBase, liveLoaded: lib.liveLoaded === 'all' ? 'all' : [...(lib.liveLoaded || [])] },
   });
 }
 
@@ -1419,7 +1713,8 @@ function updateRowEpg(id) {
   }
 }
 
-const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const CLOCK = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' }); // made once (cheaper than toLocaleTimeString)
+const fmtTime = (t) => CLOCK.format(t);
 
 function renderList() {
   const ul = $('channelList');
@@ -1817,7 +2112,8 @@ function step(dir) {
 
 function togglePlay() {
   if (!state.current) { if (state.filtered[0]) play(state.filtered[0]); return; }
-  if (castCtl.connected) { castCtl.playOrPause(); return; } // this page is the TV's remote
+  // This page is the TV's remote, unless the picture is playing here (a session Chrome joined in the background)
+  if (castCtl.connected && !(video.readyState >= 2 && (video.currentSrc || video.src))) { castCtl.playOrPause(); return; }
   if (video.paused) video.play().catch(() => {}); else video.pause();
 }
 
@@ -2096,7 +2392,8 @@ for (const id of ['cfOn', 'cfLive', 'cfVod', 'cfUntagged', 'cfMarket', 'cfLocalO
 syncFilterForm();
 
 // ---------- Profile tab ----------
-const initial = (name) => (name || '?').trim().charAt(0).toUpperCase() || '?';
+// A declaration (hoisted): a profile update during start-up can draw the Profile tab before this line has run
+function initial(name) { return (name || '?').trim().charAt(0).toUpperCase() || '?'; }
 let pairTimer = 0;
 
 function renderProfiles() {
@@ -2504,6 +2801,7 @@ else loadBuiltinDemo();
 const vodClosedListeners = new Set(); // the TV's Movies / Shows grid wants to know when a title's page is backed out of
 gallery.app.onClosed = (viaBack) => { for (const f of vodClosedListeners) f(viaBack); };
 
+let liveOf = { lib: null, live: [] }; // o3xr.tv.live()'s copy
 // Debug handle for the console.
 window.o3xr = {
   theater, vrPanel, state, settings, profiles, account, gallery, ratings, similar, audit, loadPlaylist: loadPlaylistUrl,
@@ -2528,7 +2826,11 @@ window.o3xr = {
     guide,
     isFav: (id) => state.favs.has(id),
     toggleFav: (ch) => toggleFav(ch),
-    live: () => state.library.filter((c) => kindOf(c) === 'live'),
+    // The same array until the library changes: the TV asks for it many times per key press (don't change it in place)
+    live: () => {
+      if (liveOf.lib !== state.library) liveOf = { lib: state.library, live: state.library.filter((c) => kindOf(c) === 'live') };
+      return liveOf.live;
+    },
     hasKind: (k) => state.xlib ? !!state.xlib.cats[k]?.length : state.library.some((c) => kindOf(c) === k),
     searchRevision: () => libraryRevision,
     searchAll: (kind, onProgress) => allOfKind(kind, onProgress),
@@ -2565,6 +2867,7 @@ window.o3xr = {
       primary: () => { const v = settings.contentFilter.vodPrimary ?? ''; return v === 'VOD | EN*, VOD | IMDB TOP 500, SERIES | EN*' ? FILTER_DEFAULTS.vodPrimary : v; },
       continueList: (kind) => gallery.app.continueList(kind).map((x) => x.item),
       progress: (item) => getProgress(item),
+      forget: (item) => forgetProgress(item),
       title: (item) => parseTitle(item.name),
       rating: (item) => ratings.get(item),
       peek: (item) => ratings.peek(item),
@@ -2584,6 +2887,20 @@ window.o3xr = {
       metaReady: () => localMetaReady,
       hasMeta: () => !!profiles.doc.tmdbKey,
       trending: (kind, items) => trendingFor(kind, items),
+      // A title page's cast (TMDB, with photos) → [{ name, role, photo }], or [] without a key or a match
+      cast: async (item, details = {}) => {
+        if (!similar.enabled()) return [];
+        const ref = await similar.tmdbId(item, { tmdb: details.tmdb || item.tmdb, imdbID: ratings.peek(item)?.imdbID });
+        return ref ? (await similar.credits(ref)).map((c) => ({ ...c, photo: c.photo ? `${TMDB_IMG}w185${c.photo}` : '' })) : [];
+      },
+      // The show an episode belongs to, as the Shows tab lists it (its cast, genre and TMDB id), or null if not loaded
+      show: (seriesId) => {
+        for (const list of state.xlib?.items.series.values() || []) { const hit = list.find((x) => String(x.seriesId) === String(seriesId)); if (hit) return hit; }
+        return null;
+      },
+      // "More like this" for a title page: TMDB's picks you have, else the same genre or folder in your library
+      moreLike: (item, details = {}, onProgress) => moreLike(item, details, onProgress, { local: true }),
+      trendingRanks: (kind, items) => trendingRanks(kind, items),
       // A title's page: details for a film, the episode list for a show
       details: (item) => (kindOf(item) === 'series'
         ? (state.xlib ? state.xlib.seriesEpisodes(item) : Promise.resolve([]))
@@ -2644,13 +2961,13 @@ window.o3xr = {
       else if (video.audioTracks) [...video.audioTracks].forEach((t, k) => { t.enabled = k === i; });
     },
     setText: (key) => { // 'off', 'h<i>' (hls.js subtitle track) or 'n<i>' (a text track on the video, e.g. CEA-608 captions)
-      const hls = player.hls;
-      [...video.textTracks].forEach((t) => { if (t.kind === 'captions' || t.kind === 'subtitles') t.mode = 'disabled'; });
-      if (key === 'off') { if (hls?.subtitleTracks?.length) hls.subtitleTrack = -1; return; }
-      const i = +key.slice(1);
-      if (key[0] === 'h' && hls) { hls.subtitleDisplay = true; hls.subtitleTrack = i; }
-      else if (video.textTracks[i]) video.textTracks[i].mode = 'showing';
+      // Remembered: captions stay on (in the same language where there's a choice) for the next channel or film too
+      const t = key === 'off' ? null : key[0] === 'h' ? player.hls?.subtitleTracks?.[+key.slice(1)] : video.textTracks[+key.slice(1)];
+      store.set('captions', t ? { on: true, lang: t.lang || t.language || '' } : { on: false });
+      applyText(key);
     },
+    // The Captions choice was changed elsewhere (or tracks just appeared): what's listed now, for repainting the bar
+    onTracks: (f) => trackListeners.add(f),
     // An Xtream playlist's account: { status, expires, active, max } (streams in use and the limit). Reading it doesn't
     // count as a stream. null for playlists that aren't Xtream accounts; throws if the panel has no account API. Kept 15 s
     // so opening the list repeatedly doesn't hammer the panels.
@@ -2664,6 +2981,10 @@ window.o3xr = {
       p.catch(() => accountCache.delete(url));
       return p;
     },
+    // Does this playlist really stream? Opens ESPN (else the most watched network it has) the way the player would and
+    // closes it as soon as video arrives. One test at a time, so one-stream accounts are never asked for two.
+    // Resolves { account?, results: [{ channel, ok, status, why, ms, via }], skipped? }.
+    testPlaylist: (url, onStep) => (healthQueue = healthQueue.catch(() => {}).then(() => testPlaylist(url, onStep))),
     // Rotten Tomatoes score and poster for a film title (undefined while it is being looked up)
     rating: (title) => ratings.get({ name: title, kind: 'movie' }),
     onRating: (f) => ratingListeners.add(f),
