@@ -2,6 +2,7 @@ import { preferFlat, device } from './device.js';
 import { FlatStage } from './flat-stage.js';
 import { StreamPlayer, setHlsPreference, setBufferLevel, setAirPlay } from './stream.js';
 import { probe, describeProbe } from './diagnose.js';
+import { audit, classifyPlaylistLoad, classifyProblemLine, FAULT_LABELS } from './audit.js';
 import { logEvent, trace } from './telemetry.js';
 import { Cast } from './cast.js';
 import { parseM3U, fetchPlaylist, xtreamUrl, parseXtream, maskUrl, playlistKey, xtreamAccount, xtreamAlternates, readBody } from './m3u.js';
@@ -112,7 +113,7 @@ async function fetchJsonSmart(url, onProgress) {
 
 const guide = new Guide({
   fetcher: smartFetch,
-  onProblem: (message) => logEvent('epg', message),
+  onProblem: (message) => logEvent('epg', message, { playlist: state.source?.name || null }),
   onUpdate: (ids) => {
     for (const id of ids || visibleRows) if (visibleRows.has(id)) updateRowEpg(id);
     if (!ids || ids.includes(state.current?.id)) updateNowPlayingEpg();
@@ -557,7 +558,13 @@ const playWarnings = []; // what the player said about the stream being played (
 const player = new StreamPlayer(video, {
   onStatus: (s, { loading = false, frac = null } = {}) => (loading ? showLoading(s, frac) : (hideLoading(), setStatus(s))),
   onWarn: (m) => { playWarnings.push(m); toast(m, true); },
-  onProblem: (line) => logEvent('player', line, { engine: player.lastEngine || '' }),
+  onProblem: (line) => {
+    const c = classifyProblemLine(line);
+    logEvent('player', line, { playlist: state.source?.name || null, channel: state.current?.name || null, engine: player.lastEngine || '', fault: c.fault, code: c.code });
+  },
+  onStall: (seconds) => {
+    if (state.source) audit.recordStall(state.source, { channel: state.current?.name || '', seconds, engine: player.lastEngine || '' });
+  },
   onNote: (m) => toast(m),
   onSlow: () => {
     const ch = state.current;
@@ -568,13 +575,27 @@ const player = new StreamPlayer(video, {
     clearTimeout(logTimer);
     logTimer = setTimeout(() => renderPlaybackLog(report), 300);
   },
-  onError: (e, report, { refused = false, refusal = null } = {}) => {
+  onError: (e, report, { refused = false, refusal = null, diagnosis = null, dropped = false } = {}) => {
     hideLoading();
     setStatus(e);
     toast(e, true);
     theater.setVideoActive(false);
     theater.setPlaceholder('Stream unavailable', state.current?.name || '');
-    if (report) renderPlaybackLog(report);
+    if (report) renderPlaybackLog(report, diagnosis);
+    if (dropped && state.current) {
+      const d = diagnosis || { fault: 'network', code: 'midstream-drop', summary: e };
+      if (state.source) {
+        audit.recordPlay(state.source, {
+          channel: state.current.name, ok: false, dropped: true,
+          engine: player.lastEngine || '', via: player.lastVia || '',
+          fault: d.fault, code: d.code, summary: d.summary || e,
+        });
+      }
+      logEvent('play', `✗ dropped ${state.current.name}`, {
+        playlist: state.source?.name || null, engine: player.lastEngine || null,
+        via: player.lastVia || null, fault: d.fault, code: d.code,
+      }, { dedupe: false });
+    }
     if (refused) explainRefusal(report, refusal);
     else if (state.current) offerExternal(state.current, e);
   },
@@ -696,10 +717,12 @@ function mask(text) {
   return out;
 }
 
-function renderPlaybackLog(report) {
+function renderPlaybackLog(report, diagnosis = player.lastDiagnosis) {
   const lines = [
+    `Playlist: ${state.source?.name || '?'}`,
     `Channel: ${state.current?.name || '?'}`,
-    `App: ${location.origin} · proxy ${proxy.available ? proxy.base : 'none'} (${settings.proxy})`,
+    ...(diagnosis ? [`Fault: ${FAULT_LABELS[diagnosis.fault] || diagnosis.fault} (${diagnosis.code})`] : []),
+    `App: v${VERSION} · ${location.origin} · proxy ${proxy.available ? proxy.base : 'none'} (${settings.proxy})`,
     `Browser: ${navigator.userAgent}`,
     `Player: ${flat ? 'flat' : '3D theater'} · HLS engine ${settings.hlsEngine || 'auto'}`,
     '',
@@ -708,6 +731,26 @@ function renderPlaybackLog(report) {
   $('playbackLog').textContent = mask(lines.join('\n'));
   $('playbackLogBox').classList.remove('hidden');
 }
+
+function auditContext() {
+  return {
+    version: VERSION,
+    origin: location.origin,
+    proxy: `${proxy.available ? proxy.base : 'none'} (${settings.proxy})`,
+    engine: `${flat ? 'flat' : '3D theater'} · HLS ${settings.hlsEngine || 'auto'}`,
+    ua: navigator.userAgent,
+  };
+}
+
+function renderAuditLog() {
+  const pre = $('auditLog');
+  const box = $('auditLogBox');
+  if (!pre || !box) return;
+  const hasAny = audit.list().length > 0;
+  box.classList.toggle('hidden', !hasAny);
+  if (hasAny) pre.textContent = mask(audit.formatReport(auditContext()));
+}
+audit.onChange(renderAuditLog);
 
 // After a refused stream: say only what the evidence supports. The provider's own words if it sent any, the
 // account's state if it is an Xtream panel, and whether other streams were working (a status code alone does not
@@ -727,10 +770,13 @@ async function explainRefusal(report, info) {
       if (state.current !== channel) return;
       const exp = acct.expires ? acct.expires.toLocaleDateString() : 'unknown';
       report.push(`ℹ account: status ${acct.status}, connections ${acct.active ?? '?'} of ${acct.max ?? '?'}, expires ${exp}`);
-      if (!/^active$/i.test(acct.status)) msg = `The provider says this account is “${acct.status}” (expires ${exp}), which is why streams are refused.`;
-      else if (acct.max != null && acct.active >= acct.max) {
+      if (!/^active$/i.test(acct.status)) {
+        msg = `The provider says this account is “${acct.status}” (expires ${exp}), which is why streams are refused.`;
+        audit.refineLatestFailure(state.source, channel?.name || '', { fault: 'provider', code: 'account-inactive', summary: msg });
+      } else if (acct.max != null && acct.active >= acct.max) {
         msg = `Your account is using ${acct.active} of ${acct.max} allowed connection${acct.max === 1 ? '' : 's'}, so the provider refused this stream (${code}).${said} `
           + 'Close other players or wait a minute for the last stream to be released, then retry.';
+        audit.refineLatestFailure(state.source, channel?.name || '', { fault: 'provider', code: 'account-limit', summary: `Connection limit reached (${acct.active} of ${acct.max} in use).` });
       } else {
         msg = `The provider refused this stream (${code}) although the account is active (${acct.active ?? '?'} of ${acct.max ?? '?'} connections in use).${said} ${others}`;
         // Through the hosted proxy the provider sees Cloudflare's servers, not your home. Many providers answer account
@@ -739,7 +785,8 @@ async function explainRefusal(report, info) {
           msg = `The provider refused this stream (${code}) even though the account has a free connection (${acct.active ?? '?'} of ${acct.max ?? '?'} in use).${said} `
             + 'It most likely won’t stream to Cloudflare’s servers, which this page has to go through. '
             + (device.headset ? 'Watch in the Tuner app on the Quest (it connects from your home), or ' : '')
-            + 'run the home proxy on a computer at home (README: “Home proxy”) and enter it under Sources → Proxy URL.';
+            + 'run the home proxy on a computer at home (README: “Home proxy”) and enter it under Settings → Playback → Advanced.';
+          audit.refineLatestFailure(state.source, channel?.name || '', { fault: 'proxy', code: 'provider-blocks-proxy', summary: `Provider refused hosted proxy (${code}) despite free connection.` });
         }
       }
     } catch (err) {
@@ -1002,6 +1049,7 @@ async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
     }
     trace.step(tid, 'downloaded', { channels: channels.length, viaProxy: proxy.blockedHosts.has(hostOf(url)) });
     const savedAt = Date.now();
+    audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
     setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid);
     cachePut(key, { url, name, savedAt, channels, tvgUrl: channels.tvgUrl });
     setLast({ url, name });
@@ -1010,8 +1058,11 @@ async function loadPlaylistInner(url, name, { fresh = true, tid } = {}) {
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
     hideLoading();
-    trace.step(tid, 'failed', { error: err.message, status: err.status });
-    const msg = `Couldn’t load playlist: ${err.message}`;
+    const diag = classifyPlaylistLoad(err);
+    audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
+    logEvent('playlist', `✗ load failed ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || null, error: err.message }, { dedupe: false });
+    trace.step(tid, 'failed', { error: err.message, status: err.status, fault: diag.fault, code: diag.code });
+    const msg = `Couldn’t load playlist (${FAULT_LABELS[diag.fault]}): ${err.message}`;
     setStatus(msg);
     toast(msg, true);
   }
@@ -1049,7 +1100,10 @@ async function loadXtream(url, name, xt, key, fresh, tid) {
     trace.step(tid, 'xtream login failed', { error: err.message, status: err.status });
     if (/refused the login/.test(err.message) || err.status === 401) {
       hideLoading();
-      const msg = `Couldn’t load playlist: ${err.status === 401 ? 'The Xtream server refused the login. Check the username and password.' : err.message}`;
+      const diag = classifyPlaylistLoad(err);
+      const msg = `Couldn’t load playlist (${FAULT_LABELS[diag.fault]}): ${err.status === 401 ? 'The Xtream server refused the login. Check the username and password.' : err.message}`;
+      audit.recordLoad({ url, name }, { ok: false, error: err.status === 401 ? 'Xtream server refused login (HTTP 401)' : err.message, fault: diag.fault, code: diag.code });
+      logEvent('playlist', `✗ login refused ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || 401 }, { dedupe: false });
       setStatus(msg);
       toast(msg, true);
       return true;
@@ -1067,6 +1121,7 @@ async function loadXtream(url, name, xt, key, fresh, tid) {
       : showLoading(`Downloading live channels · ${mb(p.received)}`, null)));
     trace.step(tid, 'xtream live channels', { channels: channels.length, categories: cats ? cats.length : 'all' });
     const savedAt = Date.now();
+    audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
     setChannels(channels, name, { url, name, savedAt }, tid);
     saveXtreamCache(key, url, name, savedAt);
     setLast({ url, name });
@@ -1075,8 +1130,11 @@ async function loadXtream(url, name, xt, key, fresh, tid) {
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
     hideLoading();
-    trace.step(tid, 'xtream live failed', { error: err.message });
-    const msg = `Couldn’t load live channels: ${err.message}`;
+    const diag = classifyPlaylistLoad(err);
+    audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
+    logEvent('playlist', `✗ live channels failed ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || null, error: err.message }, { dedupe: false });
+    trace.step(tid, 'xtream live failed', { error: err.message, fault: diag.fault, code: diag.code });
+    const msg = `Couldn’t load live channels (${FAULT_LABELS[diag.fault]}): ${err.message}`;
     setStatus(msg);
     toast(msg, true);
   }
@@ -1493,6 +1551,12 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
   const sources = streamCandidates(ch);
   if (!sources.length) {
     const msg = 'This http:// stream can’t play on an https:// page without a proxy. Set one under Settings → Playback → Advanced.';
+    const diagnosis = { fault: 'proxy', code: 'mixed-content-no-proxy', summary: msg };
+    player.lastDiagnosis = diagnosis;
+    player.report = [`✗ ${msg}`];
+    renderPlaybackLog(player.report, diagnosis);
+    if (state.source) audit.recordPlay(state.source, { channel: ch.name, ok: false, fault: diagnosis.fault, code: diagnosis.code, summary: msg, via: 'direct' });
+    logEvent('play', `✗ blocked ${ch.name}`, { playlist: state.source?.name || null, fault: diagnosis.fault, code: diagnosis.code }, { dedupe: false });
     setStatus(msg); toast(msg, true);
     theater.setPlaceholder('Stream blocked', ch.name);
     return;
@@ -1524,10 +1588,20 @@ async function play(ch, { startAt = resumePoint(ch) } = {}) {
   const live = kindOf(ch) === 'live';
   let ok = await player.load(sources, { startAt, live, ...hint });
   if (!ok && hint.engine && state.current === ch) ok = await player.load(sources, { startAt, live, keepReport: true }); // the MKV engine could not take it: the usual way
+  const diag = ok ? null : player.lastDiagnosis;
+  const elapsedMs = Math.round(performance.now() - playStart);
   logEvent('play', `${state.current !== ch ? '↷ left' : ok ? '✓ playing' : '✗ failed'} ${ch.name}`, {
-    ms: Math.round(performance.now() - playStart), engine: player.lastEngine || null,
+    playlist: state.source?.name || null, ms: elapsedMs, engine: player.lastEngine || null,
+    via: player.lastVia || null, fault: diag?.fault || null, code: diag?.code || null,
     tried: player.report.filter((l) => l.includes('✗')).slice(-4),
   }, { dedupe: false });
+  if (state.current === ch && state.source) {
+    audit.recordPlay(state.source, {
+      channel: ch.name, ok, durationMs: elapsedMs,
+      engine: player.lastEngine || '', via: player.lastVia || '',
+      fault: diag?.fault || '', code: diag?.code || '', summary: diag?.summary || '',
+    });
+  }
   if (!ok && state.current === ch) logRefusedAccount(ch);
   if (ok && state.current === ch) {
     theater.setVideoActive(true);
@@ -2272,6 +2346,16 @@ $('copyLog').onclick = async () => {
   try { await navigator.clipboard.writeText($('playbackLog').textContent); toast('Playback log copied'); }
   catch { toast('Couldn’t copy. Select the text and copy it manually.', true); }
 };
+if ($('copyAudit')) {
+  $('copyAudit').onclick = async () => {
+    try { await navigator.clipboard.writeText(mask(audit.formatReport(auditContext()))); toast('Audit report copied'); }
+    catch { toast('Couldn’t copy. Select the text and copy it manually.', true); }
+  };
+}
+if ($('clearAudit')) {
+  $('clearAudit').onclick = () => { audit.clear(); toast('Audit history cleared'); };
+}
+renderAuditLog();
 
 for (const p of PRESETS) {
   const b = document.createElement('button');
@@ -2422,10 +2506,13 @@ gallery.app.onClosed = (viaBack) => { for (const f of vodClosedListeners) f(viaB
 
 // Debug handle for the console.
 window.o3xr = {
-  theater, vrPanel, state, settings, profiles, account, gallery, ratings, similar, loadPlaylist: loadPlaylistUrl,
+  theater, vrPanel, state, settings, profiles, account, gallery, ratings, similar, audit, loadPlaylist: loadPlaylistUrl,
   // What js/tv.js needs to drive the app without its phone-style chrome.
   tv: {
     video,
+    audit,
+    auditReport: () => mask(audit.formatReport(auditContext())),
+    faultLabels: FAULT_LABELS,
     nativeVideoControls: flat && device.ios,
     play: (ch) => (kindOf(ch) === 'series' ? openSeries(ch) : play(ch)),
     togglePlay,
@@ -2506,7 +2593,10 @@ window.o3xr = {
     },
     // What is playing, for the TV's Info panel: engine, picture, whether any audio is being decoded, and notes
     streamInfo: () => ({
-      engine: player.lastEngine || '', w: video.videoWidth, h: video.videoHeight,
+      playlist: state.source?.name || '',
+      engine: player.lastEngine || '', via: player.lastVia || '',
+      diagnosis: player.lastDiagnosis || null,
+      w: video.videoWidth, h: video.videoHeight,
       audioBytes: video.webkitAudioDecodedByteCount, videoBytes: video.webkitVideoDecodedByteCount,
       muted: video.muted, volume: video.volume, warnings: [...playWarnings], log: player.report.slice(-40),
     }),

@@ -1553,6 +1553,7 @@ function initTV() {
       item.append(b, x);
       lists.append(item);
       paintAccount(b, l.url);
+      paintPlaylistHealth(b, l);
     }
     if (!n) lists.innerHTML = `<p class="tvh-note dim">No playlists yet.</p>`;
     // Reload stays on the menu like picking a playlist does: it says it is loading, then lands on the fresh channel list.
@@ -1571,6 +1572,7 @@ function initTV() {
     else if (!WEB) mk('Link a phone', () => { dismissed = false; closeHome(); runSetup(); }, 'btn');
     if (!actions.children.length) actions.remove();
     paintSync();
+    renderAuditSection(bodyEl);
     // Adding one, set out like a TV's setup screen: the kinds of source on the left, the form for the one picked in the
     // middle, and this device on the right with a code to scan, since typing a link is quicker on a phone.
     // The free sources are only offered until there is a playlist.
@@ -1650,6 +1652,87 @@ function initTV() {
     const exp = a.expires ? (days <= 0 ? 'expired' : `expires in ${days} d`) : '';
     set([active && `Account ${active}`, streams + (full ? ' (full)' : ''), exp].filter(Boolean).join(' · '),
       active || full || (days != null && days <= 0) ? 'bad' : days != null && days <= 7 ? 'warn' : 'ok');
+  }
+
+  let auditOpen = false;
+  function paintPlaylistHealth(row, playlist) {
+    const au = T()?.audit;
+    if (!row || !au) return;
+    const summary = au.summarizePlaylist(au.getPlaylist(playlist));
+    let line = row.querySelector('.pl-health');
+    if (!summary) { line?.remove(); return; }
+    if (!line) { line = el('small', 'pl-health'); row.append(line); }
+    line.className = `pl-health ${summary.cls}`;
+    line.textContent = summary.text;
+  }
+
+  function renderAuditSection(container) {
+    const au = T()?.audit;
+    if (!au) return;
+    const lists = au.list();
+    if (!lists.length) return;
+    const verdict = au.overallVerdict();
+    const recent = au.recent(12);
+    const labels = T().faultLabels || { provider: 'Provider / Playlist', proxy: 'Proxy', player: 'Player / Browser', network: 'Network', unknown: 'Unclassified' };
+    const box = el('details', 'pl-audit-box');
+    box.open = auditOpen;
+    box.ontoggle = () => { auditOpen = box.open; };
+    const summary = el('summary', `pl-audit-sum ${verdict.tone}`, `<b>Playlist audit</b><span>${esc(verdict.headline)}</span>`);
+    const body = el('div', 'pl-audit-body');
+    const t = verdict.totals;
+    body.innerHTML = `
+      <p class="pl-audit-detail">${esc(verdict.detail)}</p>
+      <div class="pl-audit-pills">
+        <span class="pl-pill${t.provider ? ' warn' : ''}"><b>${t.provider}</b> Provider / Playlist</span>
+        <span class="pl-pill${t.proxy ? ' bad' : ''}"><b>${t.proxy}</b> Proxy</span>
+        <span class="pl-pill${t.player ? ' bad' : ''}"><b>${t.player}</b> Player / Browser</span>
+        <span class="pl-pill${t.network ? ' warn' : ''}"><b>${t.network}</b> Network</span>
+      </div>
+      <div class="pl-audit-table">
+        ${lists.map((e) => {
+          const attempts = e.plays.ok + e.plays.fail;
+          const rate = attempts ? `${e.plays.ok}/${attempts} (${Math.round((e.plays.ok / attempts) * 100)}%)` : `${e.loads.ok} load${e.loads.ok === 1 ? '' : 's'}`;
+          const avg = e.plays.startCount ? `${(e.plays.totalStartMs / e.plays.startCount / 1000).toFixed(1)}s` : '—';
+          const f = e.faults;
+          const flags = [
+            f.provider && `${f.provider} provider`,
+            f.proxy && `${f.proxy} proxy`,
+            f.player && `${f.player} player`,
+            f.network && `${f.network} network`,
+            e.plays.drops && `${e.plays.drops} drop${e.plays.drops === 1 ? '' : 's'}`,
+            e.plays.stalls && `${e.plays.stalls} stall${e.plays.stalls === 1 ? '' : 's'}`,
+          ].filter(Boolean).join(' · ') || 'No faults';
+          return `<div class="pl-audit-row">
+            <div class="pl-audit-name"><b>${esc(e.name)}</b>${e.host ? `<small>${esc(e.host)}</small>` : ''}</div>
+            <div class="pl-audit-stat"><span>${esc(rate)}</span><small>avg start ${esc(avg)}</small></div>
+            <div class="pl-audit-faults">${esc(flags)}${e.loads.lastError ? `<br><span class="bad">Load error: ${esc(e.loads.lastError)}</span>` : ''}</div>
+          </div>`;
+        }).join('')}
+      </div>
+      ${recent.length ? `<div class="pl-audit-recent">
+        <h4>Recent failures across playlists</h4>
+        ${recent.map((r) => {
+          const who = r.channel ? `${r.playlist} · ${r.channel}` : r.playlist;
+          const badge = labels[r.fault] || r.fault;
+          const time = new Date(r.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          return `<div class="pl-audit-ev"><span class="pl-badge ${esc(r.fault)}">${esc(badge)}</span><b>${esc(who)}</b><small>${esc(time)}${r.code ? ` · ${esc(r.code)}` : ''}</small><p>${esc(r.summary)}</p></div>`;
+        }).join('')}
+      </div>` : ''}
+      <div class="row pl-audit-actions">
+        <button type="button" class="btn ghost pl-audit-copy">Copy audit report</button>
+        <button type="button" class="btn ghost pl-audit-clear">Clear audit</button>
+      </div>`;
+    body.querySelector('.pl-audit-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText(T().auditReport?.() || au.formatReport()); T().toast('Audit report copied'); }
+      catch { T().toast('Couldn’t copy. Open Settings → Playback → Advanced to copy manually.', true); }
+    };
+    body.querySelector('.pl-audit-clear').onclick = () => {
+      au.clear();
+      T().toast('Audit history cleared');
+      renderBody(false);
+    };
+    box.append(summary, body);
+    container.append(box);
   }
 
   // Live sync line: what it's doing now, or when it last finished and what it found.
@@ -2384,7 +2467,7 @@ function initTV() {
     // A Matroska file with sound the built-in player cannot decode: replay it through the MKV remuxer, which converts it
     if (Date.now() - playSince >= 3500 && !fixTried.has(c.id) && v.webkitAudioDecodedByteCount === 0 && v.webkitVideoDecodedByteCount > 0 && !v.muted && v.volume > 0 && /\.mkv(\?|$)/i.test(c.url || '') && T().fixAudio) {
       fixTried.add(c.id);
-      T().probeStream?.().then((p) => logEvent('silent', 'no audio decoded; trying the MKV engine', { file: p.container, contains: (p.streams || []).join(' + '), problems: p.problems })).catch(() => {});
+      T().probeStream?.().then((p) => logEvent('silent', 'no audio decoded; trying the MKV engine', { playlist: T().source?.()?.name || null, channel: c.name, fault: 'player', code: 'silent-audio', file: p.container, contains: (p.streams || []).join(' + '), problems: p.problems })).catch(() => {});
       showNotice('This file’s audio format isn’t supported here. Converting it so it plays (the first time this downloads the decoder, which can take a minute)…', 150000);
       T().fixAudio().then((ok) => { logEvent('fix', ok ? 'MKV engine took the file' : 'MKV engine could not take the file', { engine: T().streamInfo?.().engine }); if (ok) { notice.classList.add('hidden'); } else showNotice('Couldn’t convert this audio. Press OK, then Info, to see why.'); });
       return;
@@ -2393,7 +2476,12 @@ function initTV() {
     silent = !v.muted && v.volume > 0 && v.webkitAudioDecodedByteCount === 0 && v.webkitVideoDecodedByteCount > 0;
     if (silent) {
       showNotice('No sound from this stream. Press OK, then Info, to see why.');
-      T().probeStream?.().then((p) => logEvent('silent', 'still no audio decoded', { engine: T().streamInfo?.().engine, file: p.container, contains: (p.streams || []).join(' + ') })).catch(() => {});
+      T().probeStream?.().then((p) => {
+        const contains = (p.streams || []).join(' + ');
+        const src = T().source?.();
+        logEvent('silent', 'still no audio decoded', { playlist: src?.name || null, channel: c.name, fault: 'player', code: 'silent-audio', engine: T().streamInfo?.().engine, file: p.container, contains });
+        if (src) T().audit?.recordSilent(src, { channel: c.name, engine: T().streamInfo?.().engine || '', detail: contains ? `No decoded audio (${p.container || 'stream'}: ${contains})` : 'No decoded audio' });
+      }).catch(() => {});
     }
   }, 1500);
 
@@ -2494,12 +2582,16 @@ function initTV() {
       const problems = (si.log || []).filter((l) => /✗|switching|couldn.t convert|can.t play/i.test(l)).slice(-3).map((l) => l.replace(/^\S+ [AP]M /, '').replace(/https?:\/\/\S+/g, 'the file'));
       const heard = si.audioBytes === undefined ? null : si.audioBytes > 0;
       const row = (k, v, cls = '') => `<dt>${k}</dt><dd class="${cls}">${v}</dd>`;
+      const labels = T().faultLabels || {};
+      const diag = si.diagnosis;
       menu = `<div class="tvc-menu tvc-info"><h3>Stream info</h3><dl class="tvi-grid">
-        ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${converted ? ' · audio converted for this TV' : ''}`)}
+        ${si.playlist ? row('Playlist', esc(si.playlist)) : ''}
+        ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${si.via ? ` (${esc(si.via)})` : ''}${converted ? ' · audio converted for this TV' : ''}`)}
         ${row('Picture', si.w ? `${si.w}×${si.h}${si.videoBytes > 0 ? ' · decoding' : ''}` : 'not started')}
         ${row('Sound', heard === null ? 'unknown on this browser' : heard ? '✓ playing' : '⚠ no audio decoded', heard === false ? 'bad' : heard ? 'good' : '')}
         ${row('File', 'reading…', 'tvi-file')}
         ${row('Contains', 'reading…', 'tvi-contains')}
+        ${diag ? row('Last fault', `${esc(labels[diag.fault] || diag.fault)} (${esc(diag.code)}): ${esc(diag.summary)}`, 'bad') : ''}
         ${(si.warnings || []).length ? row('Notes', (si.warnings || []).map(esc).join('<br>'), 'bad') : ''}
         ${problems.length ? row('Last problem', problems.map(esc).join('<br>'), 'bad') : ''}
       </dl><button class="tvc-opt" data-k="o:close">Close</button></div>`;

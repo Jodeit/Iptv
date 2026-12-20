@@ -4,6 +4,7 @@
 /* global Hls, mpegts */
 
 import { probe, describeProbe } from './diagnose.js';
+import { classifyPlayback } from './audit.js';
 
 // 'auto' | 'hlsjs' | 'native': which engine plays HLS first (Sources → Display).
 let hlsPreference = 'auto';
@@ -20,7 +21,7 @@ let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
 
 export class StreamPlayer {
-  constructor(video, { onStatus = () => {}, onError = () => {}, onWarn = () => {}, onNote = () => {}, onProblem = () => {}, onLog = () => {}, onSlow = () => {} } = {}) {
+  constructor(video, { onStatus = () => {}, onError = () => {}, onWarn = () => {}, onNote = () => {}, onProblem = () => {}, onLog = () => {}, onSlow = () => {}, onStall = () => {} } = {}) {
     this.video = video;
     this.onStatus = onStatus;
     this.onError = onError;
@@ -28,11 +29,13 @@ export class StreamPlayer {
     this.onNote = onNote;
     this.onProblem = onProblem; // a ✗ or ⚠ line of the playback log (failures, warnings)
     this.onLog = onLog; // (report) after each new line, so the playback log stays live
-    this.health = new Health(video, (line) => this.log(line), () => onSlow());
+    this.health = new Health(video, (line) => this.log(line), () => onSlow(), (secs) => onStall(secs));
     this.hls = null;
     this.ts = null;
     this.token = 0;
     this.report = [];
+    this.lastDiagnosis = null;
+    this.lastVia = '';
   }
 
   log(line) {
@@ -77,6 +80,8 @@ export class StreamPlayer {
       this.reconnects = 0;
       this.live = live;
       this.resumeAt = live ? 0 : startAt;
+      this.lastDiagnosis = null;
+      this.lastVia = '';
       if (!keepReport) this.report = [];
     } else if (this.winner) {
       // Go straight back to what worked.
@@ -134,6 +139,8 @@ export class StreamPlayer {
         }
         this.winner = { source };
         this.lastEngine = engine;
+        this.lastVia = label ? 'proxy' : 'direct';
+        this.lastDiagnosis = null;
         this.lastPlayedAt = Date.now(); // lets a later refusal say whether other streams were working
         this.onStatus(`Playing · ${engine}${label ? ` · ${label}` : ''}`);
         this.log(`▶ playing with ${ENGINE_NAMES[engine]}${label ? ' via proxy' : ''}: ${hint || src}`);
@@ -191,7 +198,11 @@ export class StreamPlayer {
         othersWorked: !!this.lastPlayedAt && Date.now() - this.lastPlayedAt < 30 * 60000,
       };
     }
-    if (token === this.token) this.onError(summarise(this.report), this.report, { refused, refusal });
+    const diagnosis = classifyPlayback({ report: this.report, probes: probed, refused, refusal });
+    this.lastDiagnosis = diagnosis;
+    this.lastVia = probed.some((p) => p.proxyKind) || list.some((s) => s.label) ? 'proxy' : 'direct';
+    this.log(`≡ diagnosis: ${diagnosis.fault} (${diagnosis.code}) — ${diagnosis.summary}`);
+    if (token === this.token) this.onError(diagnosis.summary, this.report, { refused, refusal, diagnosis, probes: probed });
     return false;
   }
 
@@ -234,8 +245,26 @@ export class StreamPlayer {
     clearInterval(this.watchdog);
     this.log(`↻ ${reason} after playing (reconnect ${this.reconnects + 1} of 3)`);
     if (this.reconnects >= 3) {
+      const src = this.winner?.source?.src || this.sources?.[0]?.src || '';
+      const hint = this.winner?.source?.hint || this.sources?.[0]?.hint || src;
       this.destroy();
-      this.onError('The stream keeps dropping. The provider or connection may be overloaded; try again later or another channel.', this.report);
+      const finishDrop = (probes = []) => {
+        if (token !== this.token) return;
+        const diagnosis = classifyPlayback({ report: this.report, probes, error: reason, dropped: true });
+        this.lastDiagnosis = diagnosis;
+        this.log(`≡ diagnosis: ${diagnosis.fault} (${diagnosis.code}) — ${diagnosis.summary}`);
+        this.onError(diagnosis.summary, this.report, { dropped: true, diagnosis, probes });
+      };
+      if (src && typeof fetch === 'function') {
+        this.onStatus('Stream dropped. Checking why…', { loading: true });
+        probe(src, { timeoutMs: 5000 }).then((pr) => {
+          if (token !== this.token) return;
+          this.log(`? ${hint || src} → ${describeProbe(pr)}`);
+          finishDrop([pr]);
+        }).catch(() => finishDrop([]));
+      } else {
+        finishDrop([]);
+      }
       return;
     }
     this.reconnects++;
@@ -431,40 +460,7 @@ export class StreamPlayer {
   }
 }
 
-// Turns the attempt/probe log into one actionable sentence.
-function summarise(report) {
-  const text = report.join('\n');
-  const mkvErr = text.match(/✗ mkv[^\n]*?: ([^\n]+)/);
-  if (mkvErr && !/HTTP \d/.test(mkvErr[1])) return `Couldn’t play this MKV in the browser: ${mkvErr[1]}. Use one of the player apps below.`;
-  if (/Matroska \(MKV\)[^\n]*⚠ this browser can’t play MKV/.test(text) || /✗ unsupported format/.test(text)) {
-    return 'This movie is an MKV file, which this browser can’t play. Use one of the player apps below instead.';
-  }
-  if (/⚠ ([^\n·]+)/.test(text)) return `Stream found, but ${text.match(/⚠ ([^\n·]+)/)[1].trim()}`;
-  if (/proxy error “socket-failed”/.test(text)) {
-    return 'Cloudflare couldn’t open a direct connection to this provider’s stream server. '
-      + 'Run server.js at home and use it as the proxy (see README: Home proxy).';
-  }
-  if (/proxy error “ip-unsupported”|error code: 1003/.test(text)) {
-    return 'This provider sends streams from a bare IP address, which Cloudflare can’t connect to. '
-      + 'Run server.js at home and use it as the proxy (see README: Home proxy).';
-  }
-  if (/proxy error “port-unsupported”/.test(text)) {
-    return 'The stream server uses a port Cloudflare can’t connect to. Use server.js at home as the proxy for this provider.';
-  }
-  const refusedAs = text.match(/(?:provider answered|HTTP) (401|403|406|451|456|458)\b/);
-  if (refusedAs) return `The provider answered HTTP ${refusedAs[1]} for this stream.`; // main.js follows up with what it can establish
-  const page = text.match(/(?:HTML page|JSON|text) \(not video\) · “([^”]+)”/);
-  if (page) return `The provider sent a message instead of video: “${page[1].slice(0, 100)}”`;
-  const healthy = text.match(/· (MPEG-TS \[[^\]]+\]|HLS (?:master )?playlist)/);
-  if (healthy && !/⚠/.test(text)) {
-    return `The stream is reachable (${healthy[1]}), but the player couldn’t start it. Try again; if it keeps failing, copy the Playback log.`;
-  }
-  if (/no data within/.test(text)) return 'The stream connected but sent no data. The channel may be offline.';
-  if (/request blocked or failed/.test(text)) return 'The browser couldn’t reach the stream. A proxy is needed (Sources → Proxy).';
-  return 'Stream failed to load. See Sources → Playback log for details.';
-}
-
-const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IOS = typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 function canContainer(path) {
   const v = document.createElement('video');
   return path.endsWith('.mkv') ? !!(v.canPlayType('video/x-matroska') || v.canPlayType('video/webm')) && !IOS : false;
@@ -480,10 +476,11 @@ const ENGINE_NAMES = { hlsjs: 'HLS', mpegts: 'MPEG-TS', native: 'built-in player
 // Playback health for the log: every stall with its length and the buffer it ran down from,
 // and every 30 s the buffer, resolution, download speed vs bitrate, and dropped frames.
 class Health {
-  constructor(video, log, onSlow) {
+  constructor(video, log, onSlow, onStall = () => {}) {
     this.video = video;
     this.log = log;
     this.onSlow = onSlow;
+    this.onStall = onStall;
     this.onWaiting = () => {
       if (this.stallStart) return;
       this.stallStart = performance.now();
@@ -495,6 +492,7 @@ class Health {
       this.stallStart = 0;
       this.stallTime += secs;
       if (secs >= 0.3) this.log(`⏸ buffering ${secs.toFixed(1)}s (stall #${this.stalls}${this.rateText()})`);
+      if (secs >= 2) this.onStall(secs);
       // Three stalls adding up to 8 s: the connection isn't keeping up, so say so once.
       if (!this.slowSaid && this.stalls >= 3 && this.stallTime >= 8) { this.slowSaid = true; this.onSlow(); }
     };

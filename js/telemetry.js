@@ -5,8 +5,8 @@ import { VERSION } from './version.js';
 
 const SEEN = new Set();
 let queue = [], timer = 0;
-const sentBy = {}; // per kind: at most 40 events of most kinds a session, more for the playlist-switch trace
-const CAP = { switch: 250, play: 150 };
+const sentBy = {}; // per kind: at most 40 events of most kinds a session, more for playback/playlist traces
+const CAP = { switch: 250, play: 150, player: 80, playlist: 80 };
 const device = (() => {
   try { let d = localStorage.getItem('tuner.device'); if (!d) { d = Math.random().toString(36).slice(2, 8); localStorage.setItem('tuner.device', d); } return d; } catch { return 'nostore'; }
 })();
@@ -28,11 +28,12 @@ function flush() {
   }
 }
 
-// kind: 'player' | 'audio' | 'silent' | 'error' | …; extra: a small object of facts (codecs, engine…)
-export function logEvent(kind, message, extra, { dedupe = true } = {}) {
+// kind: 'player' | 'playlist' | 'audio' | 'silent' | 'error' | …; extra: a small object of facts (playlist, fault, code, engine…)
+export function logEvent(kind, message, extra, { dedupe = true, dedupeScope = '' } = {}) {
   try {
     const m = redact(message);
-    const key = `${kind}|${m}`;
+    const scope = dedupeScope || (extra && typeof extra === 'object' && extra.playlist ? String(extra.playlist) : '');
+    const key = `${kind}|${scope}|${m}`;
     const k = String(kind).slice(0, 20);
     if ((dedupe && SEEN.has(key)) || (sentBy[k] || 0) >= (CAP[k] || 40)) return;
     if (dedupe) SEEN.add(key);

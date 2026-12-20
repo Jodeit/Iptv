@@ -29,3 +29,16 @@ test('VOD recovery preserves its playback position', () => {
   player.recover(1, 'stream stalled');
   assert.equal(player.resumeAt, 1200);
 });
+
+test('exhausted recovery produces a structured dropped diagnosis', () => {
+  const player = playerForRecovery(true);
+  player.reconnects = 3;
+  player.destroy = () => {};
+  let errArgs = null;
+  player.onError = (summary, report, meta) => { errArgs = { summary, report, meta }; };
+  player.recover(1, 'stream stalled');
+  assert.ok(errArgs);
+  assert.equal(errArgs.meta.dropped, true);
+  assert.equal(errArgs.meta.diagnosis.fault, 'network');
+  assert.equal(errArgs.meta.diagnosis.code, 'midstream-drop');
+});
