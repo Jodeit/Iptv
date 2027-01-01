@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { StreamPlayer, reorderReconnectSources } from '../js/stream.js';
+import { StreamPlayer, reorderReconnectSources, computeFrameStats } from '../js/stream.js';
 
 function playerForRecovery(live) {
   const player = Object.create(StreamPlayer.prototype);
@@ -110,4 +110,30 @@ test('goLive reloads live sources when no live seekable range is ahead', () => {
   };
   assert.equal(player.goLive(), 'reload');
   assert.deepEqual(player.reconnectOptions, { live: true });
+});
+
+test('computeFrameStats calculates fps and dropped frame percentages safely', () => {
+  const s60 = computeFrameStats({ total: 100, dropped: 2, at: 1000 }, { total: 220, dropped: 8, at: 3000 });
+  assert.equal(s60.fps, 60);
+  assert.equal(s60.total, 220);
+  assert.equal(s60.dropped, 8);
+  assert.ok(Math.abs(s60.dropPct - (8 / 220) * 100) < 1e-9);
+  assert.equal(s60.recentTotal, 120);
+  assert.equal(s60.recentDropped, 6);
+  assert.equal(s60.recentDropPct, 5);
+
+  const s30 = computeFrameStats({ total: 0, dropped: 0, at: 0 }, { total: 90, dropped: 0, at: 3000 });
+  assert.equal(s30.fps, 30);
+  assert.equal(s30.dropPct, 0);
+  assert.equal(s30.recentDropPct, 0);
+
+  const reset = computeFrameStats({ total: 500, dropped: 10, at: 5000 }, { total: 30, dropped: 1, at: 7000 });
+  assert.equal(reset.fps, null);
+  assert.equal(reset.recentTotal, 0);
+  assert.equal(reset.total, 30);
+  assert.equal(reset.dropped, 1);
+
+  const shortWin = computeFrameStats({ total: 100, dropped: 0, at: 1000 }, { total: 112, dropped: 0, at: 1200 });
+  assert.equal(shortWin.fps, null);
+  assert.equal(shortWin.recentTotal, 12);
 });

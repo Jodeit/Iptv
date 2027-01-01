@@ -54,6 +54,8 @@ export class StreamPlayer {
     this.onLog(this.report);
   }
 
+  metrics() { return this.health.metrics(); }
+
   destroy() {
     clearInterval(this.watchdog);
     this._cleanup?.();
@@ -640,8 +642,23 @@ function rememberStreamPref(url, shape) {
 
 const ENGINE_NAMES = { hlsjs: 'HLS', mpegts: 'MPEG-TS', native: 'built-in player', mkv: 'MKV remux' };
 
+export function computeFrameStats(prev, curr) {
+  const total = Math.max(0, Number(curr?.total) || 0);
+  const dropped = Math.max(0, Number(curr?.dropped) || 0);
+  const dropPct = total > 0 ? (dropped / total) * 100 : 0;
+  if (prev && curr && curr.at > prev.at && curr.total >= prev.total && curr.dropped >= prev.dropped) {
+    const dt = (curr.at - prev.at) / 1000;
+    const dTotal = curr.total - prev.total;
+    const dDropped = curr.dropped - prev.dropped;
+    const fps = dt >= 0.25 && dTotal > 0 ? dTotal / dt : null;
+    const recentDropPct = dTotal > 0 ? (dDropped / dTotal) * 100 : 0;
+    return { fps, total, dropped, dropPct, recentTotal: dTotal, recentDropped: dDropped, recentDropPct };
+  }
+  return { fps: null, total, dropped, dropPct, recentTotal: 0, recentDropped: 0, recentDropPct: 0 };
+}
+
 // Playback health for the log: every stall with its length and the buffer it ran down from,
-// and every 30 s the buffer, resolution, download speed vs bitrate, and dropped frames.
+// and every 30 s the buffer, resolution, fps, download speed vs bitrate, and dropped frames.
 class Health {
   constructor(video, log, onSlow, onStall = () => {}) {
     this.video = video;
@@ -667,18 +684,56 @@ class Health {
 
   start(engine, player) {
     this.stop();
-    Object.assign(this, { engine, player, stalls: 0, stallTime: 0, slowSaid: false, stallStart: 0, bytes: 0, loadMs: 0, media: 0, lastSpeed: 0, bufMark: null, notes: new Map(), began: performance.now() });
+    Object.assign(this, {
+      engine, player, stalls: 0, stallTime: 0, slowSaid: false, stallStart: 0,
+      bytes: 0, loadMs: 0, media: 0, lastSpeed: 0, bufMark: null, notes: new Map(),
+      began: performance.now(), framePrev: null, frameCurr: null, reportFrameMark: null, lastDropWarnAt: 0,
+      timer: 0, sampleTimer: 0,
+    });
+    this.sampleFrames();
+    this.reportFrameMark = this.readQuality();
     this.video.addEventListener('waiting', this.onWaiting);
     this.video.addEventListener('playing', this.onPlaying);
+    this.sampleTimer = setInterval(() => this.sampleFrames(), 2000);
     this.timer = setInterval(() => this.report(), 30000);
   }
 
   stop() {
+    if (this.sampleTimer) { clearInterval(this.sampleTimer); this.sampleTimer = 0; }
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = 0;
     this.video.removeEventListener('waiting', this.onWaiting);
     this.video.removeEventListener('playing', this.onPlaying);
+  }
+
+  readQuality() {
+    const q = this.video.getVideoPlaybackQuality?.();
+    return q ? { total: q.totalVideoFrames || 0, dropped: q.droppedVideoFrames || 0, at: performance.now() } : null;
+  }
+
+  sampleFrames() {
+    if (this.video.paused || (typeof document !== 'undefined' && document.hidden)) return;
+    const q = this.readQuality();
+    if (!q) return;
+    if (!this.frameCurr || q.total < this.frameCurr.total) {
+      this.framePrev = q;
+      this.frameCurr = q;
+      return;
+    }
+    if (q.at - this.frameCurr.at >= 1500) {
+      this.framePrev = this.frameCurr;
+      this.frameCurr = q;
+    }
+  }
+
+  metrics() {
+    const nowQ = this.readQuality() || this.frameCurr;
+    const f = nowQ && this.framePrev && nowQ.at - this.framePrev.at < 250
+      ? computeFrameStats(this.framePrev, this.frameCurr)
+      : computeFrameStats(this.framePrev, nowQ);
+    const speedBps = this.loadMs && this.bytes ? (this.bytes * 8) / (this.loadMs / 1000) : (this.lastSpeed ? this.lastSpeed * 8 : 0);
+    return { ...f, buffer: this.player ? this.player.bufferedAhead() : 0, speedBps, stalls: this.stalls || 0 };
   }
 
   // A downloaded segment: bytes, milliseconds it took, seconds of media it holds.
@@ -713,10 +768,19 @@ class Health {
 
   report() {
     const v = this.video;
-    const q = v.getVideoPlaybackQuality?.();
-    const dropped = q && q.totalVideoFrames ? ` · dropped frames ${q.droppedVideoFrames}/${q.totalVideoFrames} (${((q.droppedVideoFrames / q.totalVideoFrames) * 100).toFixed(1)}%)` : '';
+    const q = this.readQuality();
+    const win = computeFrameStats(this.reportFrameMark, q);
+    this.reportFrameMark = q;
+    const m = this.metrics();
+    const fps = win.fps ?? m.fps;
+    const fpsText = fps ? ` @ ${fps.toFixed(1)} fps` : '';
+    const dropped = q && q.total ? ` · dropped frames ${q.dropped}/${q.total} (${((q.dropped / q.total) * 100).toFixed(1)}%)` : '';
     const mins = (performance.now() - this.began) / 60000;
-    this.log(`ℹ ${ENGINE_NAMES[this.engine]} · ${v.videoWidth}×${v.videoHeight} · buffer ${this.player.bufferedAhead().toFixed(1)}s · ${this.stalls} stall(s), ${this.stallTime.toFixed(1)}s in ${mins.toFixed(1)} min${this.rateText()}${dropped}`);
+    this.log(`ℹ ${ENGINE_NAMES[this.engine]} · ${v.videoWidth}×${v.videoHeight}${fpsText} · buffer ${this.player.bufferedAhead().toFixed(1)}s · ${this.stalls} stall(s), ${this.stallTime.toFixed(1)}s in ${mins.toFixed(1)} min${this.rateText()}${dropped}`);
+    if (win.recentTotal >= 60 && win.recentDropPct >= 5 && performance.now() - this.lastDropWarnAt >= 60000) {
+      this.lastDropWarnAt = performance.now();
+      this.log(`⚠ dropping frames: ${win.recentDropped}/${win.recentTotal} (${win.recentDropPct.toFixed(1)}%)${fps ? ` · ${fps.toFixed(1)} fps` : ''} · ${v.videoWidth}×${v.videoHeight}`);
+    }
     for (const [what, n] of this.notes) this.log(`  ${what}${n > 1 ? ` ×${n}` : ''}`);
     this.notes.clear();
     this.bytes = 0; this.loadMs = 0; this.media = 0; // speeds per period

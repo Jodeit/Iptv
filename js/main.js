@@ -1138,10 +1138,11 @@ function renderProxyStatus() {
   const el = $('proxyStatus');
   if (!el) return;
   const remote = !!settings.proxyUrl;
+  const oldTvApk = proxy.available && proxy.kind === 'cloudflare' && /TunerTV/.test(navigator.userAgent) && !/\bTunerProxy\/\d+\b/.test(navigator.userAgent);
   el.textContent = proxy.available
     ? !remote && proxy.kind.startsWith('android-tv')
       ? 'Proxy online (built into this TV app): streams connect directly from your home network.'
-      : `Proxy online${remote ? ` at ${new URL(proxy.base, location.href).host}` : ''}: sources that block browsers get routed through it.`
+      : `Proxy online${remote ? ` at ${new URL(proxy.base, location.href).host}` : ''}: sources that block browsers get routed through it.${oldTvApk ? ' Using Cloudflare fallback — install the latest TV APK from iptv.jodeit.workers.dev/tuner-tv.apk for the built-in local proxy.' : ''}`
     : remote
       ? 'Can’t reach that proxy. Check the URL, and that it uses https:// if this page does.'
       : 'No proxy. Run “node server.js”, or enter the URL of your own proxy above, to play IPTV servers that block browsers (most Xtream panels).';
@@ -2975,6 +2976,8 @@ window.o3xr = {
     streamInfo: () => ({
       playlist: state.source?.name || '',
       engine: player.lastEngine || '', via: player.lastVia || '',
+      proxyKind: proxy.kind || '',
+      metrics: player.metrics(),
       diagnosis: player.lastDiagnosis || null,
       w: video.videoWidth, h: video.videoHeight,
       audioBytes: video.webkitAudioDecodedByteCount, videoBytes: video.webkitVideoDecodedByteCount,

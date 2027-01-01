@@ -270,6 +270,14 @@ function entry(e) {
 }
 export const onChange = (f) => { listeners.add(f); };
 
+export const SP_LIVE = '__live';
+export function resolveSportsFilter(current, { picked = false, liveCount = 0, leagues = [] } = {}) {
+  if (!picked) return liveCount > 0 ? SP_LIVE : '';
+  if (current === SP_LIVE) return liveCount > 0 ? SP_LIVE : '';
+  if (current && !leagues.includes(current)) return '';
+  return current || '';
+}
+
 // Whether the channel's guide agrees it's showing this game (a gamesFor entry) at game time: it names the teams, or it
 // is that sport and doesn't point at another game, or there's no guide then. A different game or the news doesn't count.
 export function confirms(ch, g, p) {

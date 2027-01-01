@@ -107,3 +107,15 @@ test('netKey normalizes IPTV channel feeds and ESPN network aliases', async () =
   assert.equal(netKey('HBO Max'), 'max');
   assert.equal(netKey('TNT Sports 1'), 'tntsports1');
 });
+
+test('resolveSportsFilter defaults to Live now when live games exist and honors user picks', async () => {
+  const { SP_LIVE, resolveSportsFilter } = await import('../js/sports.js');
+  assert.equal(resolveSportsFilter(SP_LIVE, { picked: false, liveCount: 3, leagues: ['NBA'] }), SP_LIVE);
+  assert.equal(resolveSportsFilter('', { picked: false, liveCount: 2, leagues: ['NBA'] }), SP_LIVE);
+  assert.equal(resolveSportsFilter(SP_LIVE, { picked: false, liveCount: 0, leagues: ['NBA'] }), '');
+  assert.equal(resolveSportsFilter('', { picked: true, liveCount: 3, leagues: ['NBA'] }), '');
+  assert.equal(resolveSportsFilter('NBA', { picked: true, liveCount: 3, leagues: ['NBA', 'NHL'] }), 'NBA');
+  assert.equal(resolveSportsFilter('NFL', { picked: true, liveCount: 3, leagues: ['NBA'] }), '');
+  assert.equal(resolveSportsFilter(SP_LIVE, { picked: true, liveCount: 0, leagues: ['NBA'] }), '');
+  assert.equal(resolveSportsFilter(SP_LIVE, { picked: true, liveCount: 1, leagues: ['NBA'] }), SP_LIVE);
+});

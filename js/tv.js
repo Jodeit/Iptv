@@ -16,6 +16,7 @@
 import { kindOf } from './filter.js';
 import { genreOf, GENRES } from './genre.js';
 import * as sports from './sports.js';
+import { qualityOf } from './normalize.js';
 import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
@@ -924,6 +925,7 @@ function initTV() {
     if (k === 'live' || k === 'movie' || k === 'series' || k === 'search' || k === 'dash' || k === 'sports') { try { localStorage.setItem('tuner.lastTab', k); } catch { /* fine */ } }
     if (k === 'search' || k === 'dash' || k === 'sports') {
       if (tab === k) { markTabs(); return; }
+      if (k === 'sports') { spPicked = false; spLeague = SP_LIVE; }
       tab = k;
       markTabs();
       renderBody();
@@ -1536,8 +1538,8 @@ function initTV() {
 
   // ---------- Sports: leagues | games | the game ----------
   // Every game on today's scoreboards, by league, with what's happening in it and which of your channels carry it.
-  let spLeague = '', spKey = '';
-  const SP_LIVE = '__live';
+  const SP_LIVE = sports.SP_LIVE;
+  let spLeague = SP_LIVE, spPicked = false, spKey = '';
   const spGames = () => {
     const all = sports.allGames().filter((g) => !g.leaderboard || g.standings?.length);
     const order = { live: 0, later: 1, final: 2, tomorrow: 3 };
@@ -1555,7 +1557,11 @@ function initTV() {
     }
     const out = confirmed.length ? confirmed : fallback;
     const pick = scoreData.find((x) => x.g.key === g.key && !x.ch._none)?.ch._real;
-    return out.sort((a, b) => (b.ch === pick) - (a.ch === pick) || b.named - a.named);
+    return out.sort((a, b) =>
+      (b.ch === pick) - (a.ch === pick)
+      || b.named - a.named
+      || (T().isFav(b.ch.id) ? 1 : 0) - (T().isFav(a.ch.id) ? 1 : 0)
+      || qualityOf(b.ch.name) - qualityOf(a.ch.name));
   }
   const spLogo = (t) => (t?.logo ? `<img alt="" src="${esc(t.logo)}" referrerpolicy="no-referrer">` : `<i>${esc((t?.abbr || t?.name || '?').slice(0, 3))}</i>`);
   const spWhen = (g) => (g.when === 'live' ? `<span class="sp-live"><i></i>${esc(g.period || 'Live')}</span>` : `<span>${esc(g.period || '')}</span>`);
@@ -1604,14 +1610,13 @@ function initTV() {
     for (const g of games) if (!leagues.some((l) => l.name === g.league)) leagues.push({ name: g.league, n: 0, live: 0 });
     for (const g of games) { const l = leagues.find((x) => x.name === g.league); l.n++; if (g.live) l.live++; }
     const liveN = games.filter((g) => g.live).length;
-    if (spLeague && spLeague !== SP_LIVE && !leagues.some((l) => l.name === spLeague)) spLeague = '';
-    if (spLeague === SP_LIVE && !liveN) spLeague = '';
+    spLeague = sports.resolveSportsFilter(spLeague, { picked: spPicked, liveCount: liveN, leagues: leagues.map((l) => l.name) });
     const shown = games.filter((g) => !spLeague || (spLeague === SP_LIVE ? g.live : g.league === spLeague));
     if (!shown.some((g) => g.key === spKey)) spKey = (shown.find((g) => g.live) || shown[0])?.key || '';
     // One line per league: the name (shortened where ESPN's is long) and its count, with a green dot when a game is on
     const lg = (k, label, n, live) => `<button class="sp-lg${spLeague === k ? ' on' : ''}" data-lg="${esc(k)}" title="${esc(label)}"><b>${esc(SP_SHORT[label] || label)}</b><small>${live ? `<i></i>` : ''}${n}</small></button>`;
     bodyEl.className = 'tvh-body sports';
-    bodyEl.innerHTML = `<nav class="sp-rail">${lg('', 'All games', games.length, liveN)}${liveN ? lg(SP_LIVE, 'Live now', liveN, 0) : ''}${leagues.map((l) => lg(l.name, l.name, l.n, l.live)).join('')}</nav>
+    bodyEl.innerHTML = `<nav class="sp-rail">${liveN ? lg(SP_LIVE, 'Live now', liveN, liveN) : ''}${lg('', 'All games', games.length, 0)}${leagues.map((l) => lg(l.name, l.name, l.n, l.live)).join('')}</nav>
       <div class="sp-games">${shown.length ? shown.map(spCard).join('') : `<p class="sp-none">${sports.allGames().length || games.length ? 'Nothing here right now' : 'Loading today’s games…'}</p>`}</div>
       <aside class="sp-detail">${spDetail(shown.find((g) => g.key === spKey))}</aside>`;
     for (const img of bodyEl.querySelectorAll('img')) img.onerror = () => img.remove();
@@ -1625,7 +1630,7 @@ function initTV() {
   bodyEl.addEventListener('click', (e) => {
     if (tab !== 'sports') return;
     const l = e.target.closest?.('.sp-lg');
-    if (l) { spLeague = l.dataset.lg; spKey = ''; renderSports(); bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(spLeague)}"]`)?.focus(); return; }
+    if (l) { spPicked = true; spLeague = l.dataset.lg; spKey = ''; renderSports(); bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(spLeague)}"]`)?.focus(); return; }
     const c = e.target.closest?.('.sp-card');
     if (c) {
       if (c.dataset.k !== spKey || !WEB) { spKey = c.dataset.k; for (const x of bodyEl.querySelectorAll('.sp-card')) x.classList.toggle('on', x === c); spPaintDetail(); }
@@ -3116,6 +3121,19 @@ function initTV() {
         sm.remove();
       }
     }
+    if (controlsMenu === 'info') {
+      const si = T().streamInfo?.();
+      const m = si?.metrics;
+      const picEl = controls.querySelector('.tvi-pic');
+      const frEl = controls.querySelector('.tvi-frames');
+      const bufEl = controls.querySelector('.tvi-buf');
+      if (picEl && si) picEl.textContent = si.w ? `${si.w}×${si.h}${m?.fps ? ` · ${m.fps.toFixed(1)} fps` : ''}${si.videoBytes > 0 ? ' · decoding' : ''}` : 'not started';
+      if (frEl && m) {
+        frEl.textContent = m.total > 0 ? `${m.dropped} dropped of ${m.total} (${m.dropPct.toFixed(1)}%)` : 'measuring…';
+        frEl.className = `tvi-frames${m.total > 0 ? (m.dropPct < 2 ? ' good' : m.dropPct >= 5 ? ' bad' : '') : ''}`;
+      }
+      if (bufEl && m) bufEl.textContent = `${m.buffer.toFixed(1)} s${m.speedBps > 0 ? ` · ${(m.speedBps / 1e6).toFixed(1)} Mbit/s` : ''}${m.stalls ? ` · ${m.stalls} stall${m.stalls === 1 ? '' : 's'}` : ''}`;
+    }
   }
   function paintControls() {
     const v = T().video, c = O().state.current;
@@ -3162,6 +3180,12 @@ function initTV() {
     } else if (controlsMenu === 'info') {
       const si = T().streamInfo?.() || {};
       const ENG = { native: 'Built-in player', mkv: 'MKV engine', hlsjs: 'HLS', mpegts: 'MPEG-TS' };
+      const PROXY_LABEL = { 'android-tv': 'built-in TV proxy', 'android-tv-intercept': 'built-in TV proxy (intercept)', server: 'home proxy', cloudflare: 'Cloudflare proxy' };
+      const viaLabel = si.via === 'proxy' ? (PROXY_LABEL[si.proxyKind] || 'proxy') : (si.via || '');
+      const m = si.metrics;
+      const frText = m && m.total > 0 ? `${m.dropped} dropped of ${m.total} (${m.dropPct.toFixed(1)}%)` : 'measuring…';
+      const frCls = m && m.total > 0 ? (m.dropPct < 2 ? 'good' : m.dropPct >= 5 ? 'bad' : '') : '';
+      const bufText = m ? `${m.buffer.toFixed(1)} s${m.speedBps > 0 ? ` · ${(m.speedBps / 1e6).toFixed(1)} Mbit/s` : ''}${m.stalls ? ` · ${m.stalls} stall${m.stalls === 1 ? '' : 's'}` : ''}` : '—';
       const converted = (si.log || []).some((l) => /converting to AAC/i.test(l));
       // What the last attempt to fix the sound ran into (e.g. the MKV engine refusing the file)
       const problems = (si.log || []).filter((l) => /✗|switching|couldn.t convert|can.t play/i.test(l)).slice(-3).map((l) => l.replace(/^\S+ [AP]M /, '').replace(/https?:\/\/\S+/g, 'the file'));
@@ -3171,8 +3195,10 @@ function initTV() {
       const diag = si.diagnosis;
       menu = `<div class="tvc-menu tvc-info"><h3>Stream info</h3><dl class="tvi-grid">
         ${si.playlist ? row('Playlist', esc(si.playlist)) : ''}
-        ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${si.via ? ` (${esc(si.via)})` : ''}${converted ? ' · audio converted for this TV' : ''}`)}
-        ${row('Picture', si.w ? `${si.w}×${si.h}${si.videoBytes > 0 ? ' · decoding' : ''}` : 'not started')}
+        ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${viaLabel ? ` (${esc(viaLabel)})` : ''}${converted ? ' · audio converted for this TV' : ''}`)}
+        ${row('Picture', si.w ? `${si.w}×${si.h}${m?.fps ? ` · ${m.fps.toFixed(1)} fps` : ''}${si.videoBytes > 0 ? ' · decoding' : ''}` : 'not started', 'tvi-pic')}
+        ${row('Frames', esc(frText), `tvi-frames${frCls ? ` ${frCls}` : ''}`)}
+        ${row('Buffer', esc(bufText), 'tvi-buf')}
         ${row('Sound', heard === null ? 'unknown on this browser' : heard ? '✓ playing' : '⚠ no audio decoded', heard === false ? 'bad' : heard ? 'good' : '')}
         ${row('File', 'reading…', 'tvi-file')}
         ${row('Contains', 'reading…', 'tvi-contains')}
