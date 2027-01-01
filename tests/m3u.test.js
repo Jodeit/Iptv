@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchPlaylist } from '../js/m3u.js';
+import { fetchPlaylist, parseXtream } from '../js/m3u.js';
+import { XtreamLibrary } from '../js/xtream.js';
 
 async function withResponse(response, check) {
   const originalFetch = globalThis.fetch;
@@ -64,4 +65,25 @@ test('explains common HTTP playlist failures', async () => {
     fetchPlaylist('https://provider.example/list.m3u'),
     /not found \(HTTP 404\)/,
   ));
+});
+
+test('parseXtream strips extra slashes before get.php and player_api.php', () => {
+  const xt = parseXtream('http://provider.example//get.php?username=u&password=p&type=m3u_plus');
+  assert.equal(xt.server, 'http://provider.example');
+  assert.equal(xt.username, 'u');
+  assert.equal(xt.password, 'p');
+});
+
+test('XtreamLibrary.init surfaces non-active account status instead of fetching empty categories', async () => {
+  const calls = [];
+  const lib = new XtreamLibrary({ server: 'http://provider.example', username: 'u', password: 'p' }, async (url) => {
+    calls.push(url);
+    return { user_info: { auth: 1, status: 'Expired', exp_date: '1798537426' } };
+  });
+  await assert.rejects(() => lib.init(), (err) => {
+    assert.equal(err.accountStatus, 'Expired');
+    assert.match(err.message, /This Xtream account is Expired \(expired /);
+    return true;
+  });
+  assert.equal(calls.length, 1);
 });

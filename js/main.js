@@ -1338,17 +1338,18 @@ async function loadPlaylistInner(url, name, { fresh = true, quiet = false, reval
   const viaProxy = { proxify: proxied, onProgress };
   trace.step(tid, 'download', { plan });
   try {
+    const fetchUrl = xt ? url.replace(/([^:]\/)\/+(?=(?:get|player_api)\.php)/i, '$1') : url;
     let channels;
     if (plan === 'proxy-first') {
-      channels = await fetchPlaylist(url, viaProxy);
+      channels = await fetchPlaylist(fetchUrl, viaProxy);
     } else {
       try {
-        channels = await fetchPlaylist(url, { onProgress });
+        channels = await fetchPlaylist(fetchUrl, { onProgress });
       } catch (err) {
         if (!err.blocked || plan !== 'proxy-fallback') throw err;
         ui.showLoading('Direct access blocked, retrying through the proxy…');
-        channels = await fetchPlaylist(url, viaProxy);
-        markBlocked(url);
+        channels = await fetchPlaylist(fetchUrl, viaProxy);
+        markBlocked(fetchUrl);
       }
     }
     // Streams almost always live on the same blocked host as their playlist.
@@ -1438,12 +1439,13 @@ async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate, seq },
     if (stale()) return true;
     trace.step(tid, 'xtream login failed', { error: err.message, status: err.status });
     if (quiet) { ui.hideLoading(); return true; } // keep the saved copy
-    if (/refused the login/.test(err.message) || err.status === 401) {
+    if (err.accountStatus || /refused the login/.test(err.message) || err.status === 401) {
       hideLoading();
       const diag = classifyPlaylistLoad(err);
-      const msg = `Couldn’t load playlist (${FAULT_LABELS[diag.fault]}): ${err.status === 401 ? 'The Xtream server refused the login. Check the username and password.' : err.message}`;
+      const detail = err.status === 401 ? 'The Xtream server refused the login. Check the username and password.' : err.message;
+      const msg = `Couldn’t load playlist (${FAULT_LABELS[diag.fault]}): ${detail}`;
       audit.recordLoad({ url, name }, { ok: false, error: err.status === 401 ? 'Xtream server refused login (HTTP 401)' : err.message, fault: diag.fault, code: diag.code });
-      logEvent('playlist', `✗ login refused ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || 401 }, { dedupe: false });
+      logEvent('playlist', `✗ ${err.accountStatus ? `account ${err.accountStatus}` : 'login refused'} ${name}`, { playlist: name, fault: diag.fault, code: diag.code, status: err.status || (err.accountStatus ? 200 : 401) }, { dedupe: false });
       setStatus(msg);
       toast(msg, true);
       return true;

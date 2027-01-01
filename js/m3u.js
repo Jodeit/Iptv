@@ -225,7 +225,7 @@ export function parseXtream(link) {
   const username = u.searchParams.get('username');
   const password = u.searchParams.get('password');
   if (!/\/(get|player_api)\.php$/i.test(u.pathname) || !username || password == null) return null;
-  const server = `${u.origin}${u.pathname.replace(/\/(get|player_api)\.php$/i, '')}`;
+  const server = `${u.origin}${u.pathname.replace(/\/+(get|player_api)\.php$/i, '').replace(/\/+$/, '')}`;
   return { server, username, password, type: u.searchParams.get('type') || 'm3u_plus', output: u.searchParams.get('output') || '' };
 }
 

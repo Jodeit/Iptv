@@ -32,6 +32,12 @@ export class XtreamLibrary {
     const info = await this.fetchJson(this.api(''));
     if (!info?.user_info) throw new Error('no player_api');
     if (info.user_info.auth === 0) throw new Error('The Xtream server refused the login. Check the username and password.');
+    const status = String(info.user_info.status || '').trim();
+    if (status && !/^active$/i.test(status)) {
+      const exp = Number(info.user_info.exp_date);
+      const expText = exp > 0 ? ` (${/expired/i.test(status) ? 'expired' : 'expires'} ${new Date(exp * 1000).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })})` : '';
+      throw Object.assign(new Error(`This Xtream account is ${status}${expText}.`), { accountStatus: status });
+    }
     this.account = info.user_info;
     // Stream URLs use the server the panel advertises (often the same host; sometimes another port).
     const si = info.server_info || {};
