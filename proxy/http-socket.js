@@ -11,91 +11,105 @@ import { connect } from 'cloudflare:sockets';
 
 const CRLF = [13, 10];
 
-export async function socketFetch(url, headers = {}) {
+export async function socketFetch(url, headers = {}, { waitUntil = null, headerTimeoutMs = 20000 } = {}) {
   const tls = url.protocol === 'https:';
   const socket = connect(
     { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: +url.port || (tls ? 443 : 80) },
     { secureTransport: tls ? 'on' : 'off' },
   );
+  let reader = null;
+  let timer = 0;
+  try {
+    const request = [
+      `GET ${url.pathname}${url.search} HTTP/1.0`,
+      `Host: ${url.host}`,
+      'Connection: close',
+      'Accept-Encoding: identity',
+      ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+      '', '',
+    ].join('\r\n');
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`upstream header timeout (${headerTimeoutMs / 1000}s)`)), headerTimeoutMs);
+    });
+    const writer = socket.writable.getWriter();
+    await Promise.race([writer.write(new TextEncoder().encode(request)), timeoutPromise]);
+    writer.releaseLock();
 
-  const request = [
-    `GET ${url.pathname}${url.search} HTTP/1.0`,
-    `Host: ${url.host}`,
-    'Connection: close',
-    'Accept-Encoding: identity',
-    ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
-    '', '',
-  ].join('\r\n');
-  const writer = socket.writable.getWriter();
-  await writer.write(new TextEncoder().encode(request));
-  writer.releaseLock();
+    // Read up to the end of the response headers.
+    reader = socket.readable.getReader();
+    let buf = new Uint8Array(0);
+    let end;
+    while ((end = indexOf(buf, [13, 10, 13, 10])) < 0) {
+      const { value, done } = await Promise.race([reader.read(), timeoutPromise]);
+      if (done) throw new Error('connection closed before response headers');
+      buf = concat(buf, value);
+      if (buf.length > 64 * 1024) throw new Error('response headers too large');
+    }
+    clearTimeout(timer);
+    timer = 0;
 
-  // Read up to the end of the response headers.
-  const reader = socket.readable.getReader();
-  let buf = new Uint8Array(0);
-  let end;
-  while ((end = indexOf(buf, [13, 10, 13, 10])) < 0) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error('connection closed before response headers');
-    buf = concat(buf, value);
-    if (buf.length > 64 * 1024) throw new Error('response headers too large');
-  }
-  const [statusLine, ...lines] = new TextDecoder().decode(buf.subarray(0, end)).split('\r\n');
-  const status = +statusLine.split(' ')[1];
-  if (!(status >= 200 && status <= 599)) throw new Error(`bad status line: ${statusLine.slice(0, 60)}`);
-  const resHeaders = new Headers();
-  for (const line of lines) {
-    const i = line.indexOf(':');
-    if (i > 0) resHeaders.append(line.slice(0, i).trim(), line.slice(i + 1).trim());
-  }
+    const [statusLine, ...lines] = new TextDecoder().decode(buf.subarray(0, end)).split('\r\n');
+    const status = +statusLine.split(' ')[1];
+    if (!(status >= 200 && status <= 599)) throw new Error(`bad status line: ${statusLine.slice(0, 60)}`);
+    const resHeaders = new Headers();
+    for (const line of lines) {
+      const i = line.indexOf(':');
+      if (i > 0) resHeaders.append(line.slice(0, i).trim(), line.slice(i + 1).trim());
+    }
 
-  const leftover = buf.subarray(end + 4);
-  const chunked = /chunked/i.test(resHeaders.get('transfer-encoding') || '');
-  const length = resHeaders.has('content-length') ? +resHeaders.get('content-length') : null;
-  const empty = status === 204 || status === 304 || (status >= 300 && status < 400);
-  if (empty) {
-    reader.cancel().catch(() => {});
+    const leftover = buf.subarray(end + 4);
+    const chunked = /chunked/i.test(resHeaders.get('transfer-encoding') || '');
+    const length = resHeaders.has('content-length') ? +resHeaders.get('content-length') : null;
+    const empty = status === 204 || status === 304 || (status >= 300 && status < 400);
+    if (empty) {
+      reader.cancel().catch(() => {});
+      socket.close().catch(() => {});
+      return new Response(null, { status, headers: resHeaders });
+    }
+
+    // Plain body: hand the socket to the runtime and let it stream natively.
+    if (!chunked && (length == null || length > 2 * 1048576) && typeof IdentityTransformStream !== 'undefined') {
+      reader.releaseLock();
+      reader = null;
+      const { readable, writable } = new IdentityTransformStream();
+      const pump = (async () => {
+        if (leftover.length) {
+          const w = writable.getWriter();
+          await w.write(leftover);
+          w.releaseLock();
+        }
+        await socket.readable.pipeTo(writable);
+      })().catch(() => {}).finally(() => socket.close().catch(() => {}));
+      if (waitUntil) waitUntil(pump);
+      return new Response(readable, { status, headers: resHeaders });
+    }
+
+    // Short bodies (playlists, segments) and chunked ones go through a small JS stream.
+    const close = () => { reader?.cancel().catch(() => {}); socket.close().catch(() => {}); };
+    let body = new ReadableStream({
+      start(c) { if (leftover.length) c.enqueue(leftover); },
+      async pull(c) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) { c.close(); close(); } else c.enqueue(value);
+        } catch (err) { c.error(err); close(); }
+      },
+      cancel: close,
+    });
+
+    if (chunked) {
+      body = body.pipeThrough(dechunk());
+      resHeaders.delete('transfer-encoding');
+    } else if (length != null) {
+      body = body.pipeThrough(limit(length));
+    }
+    return new Response(body, { status, headers: resHeaders });
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    reader?.cancel().catch(() => {});
     socket.close().catch(() => {});
-    return new Response(null, { status, headers: resHeaders });
+    throw err;
   }
-
-  // Plain body: hand the socket to the runtime and let it stream natively. That includes
-  // big sized bodies (films): HTTP/1.0 means the server closes when the body ends, and a
-  // per-chunk JS stream would run into the Worker's CPU limit over a two-hour movie.
-  if (!chunked && (length == null || length > 2 * 1048576) && typeof IdentityTransformStream !== 'undefined') {
-    reader.releaseLock();
-    const { readable, writable } = new IdentityTransformStream();
-    (async () => {
-      if (leftover.length) {
-        const w = writable.getWriter();
-        await w.write(leftover);
-        w.releaseLock();
-      }
-      await socket.readable.pipeTo(writable);
-    })().catch(() => socket.close().catch(() => {}));
-    return new Response(readable, { status, headers: resHeaders });
-  }
-
-  // Short bodies (playlists, segments) and chunked ones go through a small JS stream.
-  const close = () => { reader.cancel().catch(() => {}); socket.close().catch(() => {}); };
-  let body = new ReadableStream({
-    start(c) { if (leftover.length) c.enqueue(leftover); },
-    async pull(c) {
-      try {
-        const { value, done } = await reader.read();
-        if (done) { c.close(); close(); } else c.enqueue(value);
-      } catch (err) { c.error(err); close(); }
-    },
-    cancel: close,
-  });
-
-  if (chunked) {
-    body = body.pipeThrough(dechunk());
-    resHeaders.delete('transfer-encoding');
-  } else if (length != null) {
-    body = body.pipeThrough(limit(length));
-  }
-  return new Response(body, { status, headers: resHeaders });
 }
 
 // Decodes Transfer-Encoding: chunked.
@@ -108,10 +122,13 @@ function dechunk() {
       for (;;) {
         if (remaining < 0) {
           const i = indexOf(buf, CRLF);
-          if (i < 0) return;
+          if (i < 0) {
+            if (buf.length > 64 * 1024) throw new Error('chunk header too large');
+            return;
+          }
           const size = parseInt(new TextDecoder().decode(buf.subarray(0, i)).split(';')[0].trim(), 16);
           buf = buf.subarray(i + 2);
-          if (Number.isNaN(size)) throw new Error('bad chunk size');
+          if (Number.isNaN(size) || size < 0) throw new Error('bad chunk size');
           if (size === 0) { ctl.terminate(); return; }
           remaining = size;
         }

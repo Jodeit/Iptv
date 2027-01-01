@@ -32,6 +32,20 @@ const UAS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36',
 ];
 const uaByHost = new Map();
+const MAX_UA_CACHE = 200;
+const rememberUa = (host, ua) => {
+  if (uaByHost.size >= MAX_UA_CACHE && !uaByHost.has(host)) uaByHost.clear();
+  uaByHost.set(host, ua);
+};
+// Reject loopback, private LAN, link-local, and metadata hosts so browser-to-LAN SSRF is blocked.
+function isPrivateHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.local') || h === '::1' || h === '0.0.0.0') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (/^(fc|fd|fe80:)/i.test(h)) return true;
+  return false;
+}
 // 401 is left out: for Xtream it means login or connection limit, and retrying only uses up connections.
 const REFUSED = new Set([403, 406, 451]);
 
@@ -54,6 +68,7 @@ async function proxy(req, res, target) {
   let url;
   try { url = new URL(target); } catch { return send(res, 400, 'Bad url'); }
   if (!/^https?:$/.test(url.protocol)) return send(res, 400, 'Only http(s) URLs');
+  if (isPrivateHost(url.hostname)) return send(res, 403, 'Private network addresses are not allowed', { 'x-proxy-error': 'private-host-blocked' });
 
   const ac = new AbortController();
   res.on('close', () => ac.abort());
@@ -63,19 +78,34 @@ async function proxy(req, res, target) {
   const order = known ? [known, ...UAS.filter((u) => u !== known)] : UAS;
 
   let up;
+  let finalUrl = url.href;
   for (const ua of order) {
+    let cur = url;
     try {
-      up = await fetch(url, { headers: { ...base, 'user-agent': ua }, redirect: 'follow', signal: ac.signal });
+      for (let hop = 0; hop < 6; hop++) {
+        if (!/^https?:$/.test(cur.protocol) || isPrivateHost(cur.hostname)) {
+          send(res, 403, 'Redirect to disallowed address', { 'x-proxy-error': 'private-host-blocked' });
+          return;
+        }
+        up = await fetch(cur, { headers: { ...base, 'user-agent': ua }, redirect: 'manual', signal: ac.signal });
+        finalUrl = cur.href;
+        const loc = up.headers.get('location');
+        if (up.status >= 300 && up.status < 400 && loc) {
+          await up.body?.cancel().catch(() => {});
+          cur = new URL(loc, cur);
+          continue;
+        }
+        break;
+      }
     } catch (err) {
       if (!ac.signal.aborted) send(res, 502, `Upstream error: ${err.cause?.code || err.message}`, { 'x-proxy-error': 'upstream-unreachable' });
       return;
     }
-    if (!REFUSED.has(up.status)) { uaByHost.set(url.host, ua); break; }
+    if (!REFUSED.has(up.status)) { rememberUa(url.host, ua); break; }
     if (ua !== order.at(-1)) await up.body?.cancel().catch(() => {}); // keep the last refusal to pass on
   }
 
   const type = up.headers.get('content-type') || '';
-  const finalUrl = up.url || url.href;
   const out = { ...CORS, 'cache-control': 'no-store', 'x-final-url': finalUrl, 'x-proxy-upstream': String(up.status) };
   for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
     const v = up.headers.get(h);

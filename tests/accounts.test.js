@@ -124,3 +124,28 @@ test('a signed-in phone linking a TV hands the TV its own account session', asyn
   const acct = await call(store, { method: 'GET', path: '/api/account', authorization: `Bearer ${session}` });
   assert.deepEqual(acct.body.profiles, [{ token: 'tokA', name: 'Home' }]);
 });
+
+test('retries JWKS refresh once when signing key rotates (unknown kid)', async () => {
+  const { verifyGoogleIdToken } = await import('../proxy/accounts.js');
+  const calls = [];
+  const token = await googleToken({}, { kid: 'k-rotated' });
+  const dynamicJwks = async (force = false) => {
+    calls.push(force);
+    return force ? [{ ...jwk, kid: 'k-rotated' }] : [jwk];
+  };
+  const claims = await verifyGoogleIdToken(token, CLIENT, dynamicJwks);
+  assert.equal(claims.email, 'tom@example.com');
+  assert.deepEqual(calls, [false, true]);
+});
+
+test('returns 503 instead of falling back to stale KV when profile Durable Object fails', async () => {
+  const store = memStore();
+  const id = 'a'.repeat(64);
+  await store.put(`profile:${id}`, JSON.stringify({ version: 1, data: 'stale' }));
+  const r = await handleProfileApi(
+    { method: 'GET', path: `/api/profile/${id}`, ip: '1.2.3.4' },
+    store,
+    { profileHandler: async () => { throw new Error('DO timeout'); } },
+  );
+  assert.equal(r.status, 503);
+});

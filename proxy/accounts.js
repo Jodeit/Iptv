@@ -193,8 +193,8 @@ export async function verifySession(token, secret, now = Date.now()) {
 
 // ---------- Google ID tokens ----------
 let jwksCache = { at: 0, keys: [] };
-async function fetchGoogleJwks() {
-  if (Date.now() - jwksCache.at < 3600000 && jwksCache.keys.length) return jwksCache.keys;
+async function fetchGoogleJwks(force = false) {
+  if (!force && Date.now() - jwksCache.at < 3600000 && jwksCache.keys.length) return jwksCache.keys;
   const r = await fetch(GOOGLE_JWKS);
   if (!r.ok) throw new Error(`Google keys unavailable (${r.status})`);
   jwksCache = { at: Date.now(), keys: (await r.json()).keys || [] };
@@ -206,7 +206,8 @@ export async function verifyGoogleIdToken(jwt, clientId, fetchJwks, now = Date.n
   if (!h || !p || !s) throw new Error('malformed token');
   const header = JSON.parse(dec.decode(b64u.dec(h)));
   if (header.alg !== 'RS256') throw new Error('unexpected algorithm');
-  const jwk = (await fetchJwks()).find((k) => k.kid === header.kid);
+  let jwk = (await fetchJwks(false)).find((k) => k.kid === header.kid);
+  if (!jwk) jwk = (await fetchJwks(true)).find((k) => k.kid === header.kid);
   if (!jwk) throw new Error('unknown signing key');
   const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: 'RS256', ext: true }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64u.dec(s), enc.encode(`${h}.${p}`))) throw new Error('bad signature');

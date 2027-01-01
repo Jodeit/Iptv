@@ -52,10 +52,15 @@ export async function handleProfileApi({ method, path, body, ip, authorization }
       m: scrub(e?.m).slice(0, 700), x: scrub(e?.x).slice(0, 500), ua: String(e?.ua || '').slice(0, 160),
     })).filter((e) => e.m);
     if (!clean.length) return { status: 204 };
-    let all = [];
-    try { all = JSON.parse((await store.get('log:recent')) || '[]'); } catch { all = []; }
-    all = [...clean, ...all].slice(0, 1000); // a playlist-switch trace is a dozen lines; keep a good while of them
-    await store.put('log:recent', JSON.stringify(all), 14 * 86400);
+    try {
+      let all = [];
+      try { all = JSON.parse((await store.get('log:recent')) || '[]'); } catch { all = []; }
+      all = [...clean, ...all].slice(0, 1000); // a playlist-switch trace is a dozen lines; keep a good while of them
+      await store.put('log:recent', JSON.stringify(all), 14 * 86400);
+    } catch (err) {
+      // Fail soft if KV rate-limits (1 write/s/key) under concurrent telemetry bursts.
+      console.error('log write failed:', err?.message || err);
+    }
     return { status: 204 };
   }
   if (path === '/api/logs' && method === 'GET') {
@@ -72,9 +77,12 @@ export async function handleProfileApi({ method, path, body, ip, authorization }
     // so the version check and the write cannot interleave with another device's. Elsewhere it runs
     // against `store`.
     if (opts.profileHandler) {
-      // If the Durable Object can't be reached, serve from KV rather than fail: sync keeps working, just
-      // without the one-at-a-time guarantee.
-      try { return await opts.profileHandler(id, method, body); } catch (err) { console.error('profile Durable Object failed, using KV:', err?.message); }
+      // Do NOT fall back to stale KV when a Durable Object is configured: that causes split-brain
+      // reads and permanently lost writes (DO storage is the source of truth).
+      try { return await opts.profileHandler(id, method, body); } catch (err) {
+        console.error('profile Durable Object failed:', err?.message || err);
+        return json(503, { error: 'profile storage temporarily unavailable' });
+      }
     }
     return profileOp(method, body, cellFor(store, `profile:${id}`));
   }
@@ -108,7 +116,9 @@ export async function handleProfileApi({ method, path, body, ip, authorization }
     // a phone on the same Wi-Fi can find it without typing anything.
     const nk = await nearKey(ip);
     const now = Date.now();
-    const near = JSON.parse((await store.get(nk)) || '[]').filter((e) => e.exp > now).slice(-4);
+    let near = [];
+    try { near = JSON.parse((await store.get(nk)) || '[]'); } catch { near = []; }
+    near = (Array.isArray(near) ? near : []).filter((e) => e.exp > now).slice(-4);
     near.push({ code, exp: now + PAIR_TTL * 1000 });
     await store.put(nk, JSON.stringify(near), PAIR_TTL);
     return json(200, { code, expiresIn: PAIR_TTL });
@@ -116,7 +126,9 @@ export async function handleProfileApi({ method, path, body, ip, authorization }
 
   if (path === '/api/tv' && method === 'GET') {
     const now = Date.now();
-    const near = JSON.parse((await store.get(await nearKey(ip))) || '[]').filter((e) => e.exp > now);
+    let near = [];
+    try { near = JSON.parse((await store.get(await nearKey(ip))) || '[]'); } catch { near = []; }
+    near = (Array.isArray(near) ? near : []).filter((e) => e.exp > now);
     const tvs = [];
     for (const e of near) {
       const raw = await store.get(`tv:${e.code}`);

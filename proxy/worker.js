@@ -20,6 +20,12 @@ const UAS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36',
 ];
 const uaByHost = new Map();
+const MAX_UA_CACHE = 200;
+const MAX_HLS_BYTES = 2 * 1024 * 1024;
+const rememberUa = (host, ua) => {
+  if (uaByHost.size >= MAX_UA_CACHE && !uaByHost.has(host)) uaByHost.clear();
+  uaByHost.set(host, ua);
+};
 // 401 is left out: for Xtream it means login or connection limit, and retrying only uses up connections.
 const REFUSED = new Set([403, 406, 451]);
 
@@ -35,12 +41,13 @@ const isIp = (u) => /^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname) || u.hostname.sta
 const needsSocket = (u) => isIp(u) || !portOk(u);
 
 // Follows redirects by hand, choosing fetch() or a TCP socket for each hop.
-async function fetchFollow(url, headers) {
+async function fetchFollow(url, headers, waitUntil = null) {
   let current = url;
   for (let hop = 0; hop < 6; hop++) {
+    if (!/^https?:$/.test(current.protocol)) throw new Error('Only http(s) redirects allowed');
     let res;
     if (needsSocket(current)) {
-      try { res = await socketFetch(current, headers); }
+      try { res = await socketFetch(current, headers, { waitUntil }); }
       catch (err) { throw Object.assign(new Error(`direct connection to ${current.host} failed: ${err.message}`), { socket: true }); }
     } else {
       res = await fetch(current, { headers, redirect: 'manual' });
@@ -82,7 +89,8 @@ export class ProfileDO {
         if (mine !== undefined) return mine;
         if (await storage.get('gone')) return null;
         // First time this profile is opened here: pick up what plain KV held, so nobody has to re-link.
-        const old = await this.env.PROFILES.get(`profile:${id}`);
+        const kvKey = id.startsWith('acct:') ? `account:${id.slice(5)}` : `profile:${id}`;
+        const old = await this.env.PROFILES.get(kvKey);
         if (old) await storage.put('v', old);
         return old;
       },
@@ -90,7 +98,8 @@ export class ProfileDO {
       delete: async () => {
         await storage.delete('v');
         await storage.put('gone', true); // KV may still serve its copy for a while
-        await this.env.PROFILES.delete(`profile:${id}`);
+        const kvKey = id.startsWith('acct:') ? `account:${id.slice(5)}` : `profile:${id}`;
+        await this.env.PROFILES.delete(kvKey);
       },
     };
     // blockConcurrencyWhile keeps another request from slipping in between the read and the write.
@@ -99,18 +108,34 @@ export class ProfileDO {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname, searchParams, origin } = new URL(request.url);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
-
     const allowed = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
     const caller = request.headers.get('origin');
-    if (allowed.length && caller && !allowed.includes(caller)) return text('Origin not allowed', 403, { 'x-proxy-error': 'origin-not-allowed' });
+    let refererOrigin = '';
+    try { const ref = request.headers.get('referer'); if (ref) refererOrigin = new URL(ref).origin; } catch { /* ignore */ }
+    const effectiveOrigin = caller || refererOrigin;
+    const corsFor = allowed.length && caller && allowed.includes(caller)
+      ? { ...CORS, 'access-control-allow-origin': caller, vary: 'Origin' }
+      : CORS;
+    if (request.method === 'OPTIONS') {
+      if (allowed.length && (!caller || !allowed.includes(caller))) return new Response('Origin not allowed', { status: 403, headers: { ...CORS, 'x-proxy-error': 'origin-not-allowed' } });
+      return new Response(null, { status: 204, headers: corsFor });
+    }
+    if (allowed.length && (pathname === '/proxy' || pathname.startsWith('/api/')) && (!effectiveOrigin || !allowed.includes(effectiveOrigin))) {
+      return text('Origin not allowed', 403, { 'x-proxy-error': 'origin-not-allowed' });
+    }
 
-    if (pathname === '/proxy/health') return text('ok');
+    const logKeyOk = () => {
+      if (!env.LOG_READ_KEY) return true;
+      const bearer = String(request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      return searchParams.get('key') === env.LOG_READ_KEY || bearer === env.LOG_READ_KEY;
+    };
+
+    if (pathname === '/proxy/health') return text('ok', 200, corsFor);
     // A plain-text view of the problems the apps reported (newest first). Set LOG_READ_KEY to require ?key=...
     if (pathname === '/logs') {
-      if (env.LOG_READ_KEY && searchParams.get('key') !== env.LOG_READ_KEY) return text('Not found', 404);
+      if (!logKeyOk()) return text('Not found', 404);
       if (!env.PROFILES) return text('No log storage (KV binding PROFILES) is set up', 503);
       let all = [];
       try { all = JSON.parse((await env.PROFILES.get('log:recent')) || '[]'); } catch { all = []; }
@@ -126,17 +151,27 @@ export default {
       return text(lines.length ? lines.join('\n') : 'No problems reported yet.', 200, { 'cache-control': 'no-store' });
     }
     if (pathname.startsWith('/api/')) {
-      if (!env.PROFILES) return Response.json({ error: 'Profile storage (KV binding PROFILES) is not set up' }, { status: 503, headers: CORS });
+      if (pathname === '/api/logs' && !logKeyOk()) return Response.json({ error: 'Not found' }, { status: 404, headers: corsFor });
+      if (!env.PROFILES) return Response.json({ error: 'Profile storage (KV binding PROFILES) is not set up' }, { status: 503, headers: corsFor });
       let body = null;
-      if (request.method === 'POST' || request.method === 'PUT') { try { body = await request.json(); } catch { body = null; } }
-      const res = await handleProfileApi(
-        { method: request.method, path: pathname, body, ip: request.headers.get('cf-connecting-ip'), authorization: request.headers.get('authorization') },
-        kvStore(env.PROFILES),
-        { profileHandler: profileHandler(env), auth: { googleClientId: env.GOOGLE_CLIENT_ID, secret: env.AUTH_SECRET, allowedEmails: env.ALLOWED_EMAILS } },
-      );
-      return res.status === 204
-        ? new Response(null, { status: 204, headers: CORS })
-        : Response.json(res.body, { status: res.status, headers: { ...CORS, 'cache-control': 'no-store' } });
+      if (request.method === 'POST' || request.method === 'PUT') {
+        const len = Number(request.headers.get('content-length')) || 0;
+        if (len > 2.5 * 1024 * 1024) return Response.json({ error: 'Payload too large' }, { status: 413, headers: corsFor });
+        try { body = await request.json(); } catch { body = null; }
+      }
+      try {
+        const res = await handleProfileApi(
+          { method: request.method, path: pathname, body, ip: request.headers.get('cf-connecting-ip'), authorization: request.headers.get('authorization') },
+          kvStore(env.PROFILES),
+          { profileHandler: profileHandler(env), auth: { googleClientId: env.GOOGLE_CLIENT_ID, secret: env.AUTH_SECRET, allowedEmails: env.ALLOWED_EMAILS } },
+        );
+        return res.status === 204
+          ? new Response(null, { status: 204, headers: corsFor })
+          : Response.json(res.body, { status: res.status, headers: { ...corsFor, 'cache-control': 'no-store' } });
+      } catch (err) {
+        console.error('api error:', err?.message || err);
+        return Response.json({ error: 'Internal server error' }, { status: 500, headers: { ...corsFor, 'cache-control': 'no-store' } });
+      }
     }
     const demo = await xtreamDemo(new URL(request.url));
     if (demo) return new Response(demo.body || null, { status: demo.status, headers: demo.headers });
@@ -154,17 +189,18 @@ export default {
 
     let up;
     let finalUrl;
+    const waitUntil = ctx?.waitUntil ? (p) => ctx.waitUntil(p) : null;
     for (const ua of order) {
       try {
-        ({ res: up, finalUrl } = await fetchFollow(target, { ...base, 'user-agent': ua }));
+        ({ res: up, finalUrl } = await fetchFollow(target, { ...base, 'user-agent': ua }, waitUntil));
       } catch (err) {
-        return text(`Upstream error: ${err.message}`, 502, { 'x-proxy-error': err.socket ? 'socket-failed' : 'upstream-unreachable' });
+        return text(`Upstream error: ${err.message}`, 502, { ...corsFor, 'x-proxy-error': err.socket ? 'socket-failed' : 'upstream-unreachable' });
       }
-      if (!REFUSED.has(up.status)) { uaByHost.set(target.host, ua); break; }
+      if (!REFUSED.has(up.status)) { rememberUa(target.host, ua); break; }
       if (ua !== order.at(-1)) await up.body?.cancel().catch(() => {}); // keep the last refusal to pass on
     }
 
-    const out = new Headers({ ...CORS, 'cache-control': 'no-store', 'x-final-url': finalUrl, 'x-proxy-upstream': String(up.status) });
+    const out = new Headers({ ...corsFor, 'cache-control': 'no-store', 'x-final-url': finalUrl, 'x-proxy-upstream': String(up.status) });
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
       const v = up.headers.get(h);
       if (v) out.set(h, v);
@@ -172,14 +208,46 @@ export default {
 
     // Rewrite HLS manifests so segment, variant and key requests come back through the proxy.
     const type = up.headers.get('content-type') || '';
-    if (up.ok && (/mpegurl/i.test(type) || /\.m3u8(\?|$)/i.test(finalUrl))) {
-      const body = await up.text();
-      out.delete('content-length');
-      if (body.includes('#EXT-X-')) {
-        out.set('content-type', 'application/vnd.apple.mpegurl');
-        return new Response(rewriteHls(body, finalUrl, `${origin}/proxy`), { status: up.status, headers: out });
+    const declaredLen = Number(up.headers.get('content-length')) || 0;
+    if (up.ok && declaredLen <= MAX_HLS_BYTES && (/mpegurl/i.test(type) || /\.m3u8(\?|$)/i.test(finalUrl))) {
+      const reader = up.body?.getReader();
+      if (reader) {
+        const chunks = [];
+        let size = 0;
+        let overflow = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          chunks.push(value);
+          if (size > MAX_HLS_BYTES) { overflow = true; break; }
+        }
+        if (overflow) {
+          const { readable, writable } = new IdentityTransformStream();
+          const pump = (async () => {
+            const w = writable.getWriter();
+            for (const c of chunks) await w.write(c);
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              await w.write(value);
+            }
+            await w.close();
+          })().catch(() => { reader.cancel().catch(() => {}); });
+          if (waitUntil) waitUntil(pump);
+          return new Response(readable, { status: up.status, headers: out });
+        }
+        const merged = new Uint8Array(size);
+        let o = 0;
+        for (const c of chunks) { merged.set(c, o); o += c.byteLength; }
+        const body = new TextDecoder().decode(merged);
+        out.delete('content-length');
+        if (body.includes('#EXT-X-')) {
+          out.set('content-type', 'application/vnd.apple.mpegurl');
+          return new Response(rewriteHls(body, finalUrl, `${origin}/proxy`), { status: up.status, headers: out });
+        }
+        return new Response(body, { status: up.status, headers: out });
       }
-      return new Response(body, { status: up.status, headers: out });
     }
 
     return new Response(up.body, { status: up.status, headers: out });
@@ -187,7 +255,9 @@ export default {
 };
 
 function rewriteHls(text, base, proxyBase) {
-  const wrap = (u) => `${proxyBase}?url=${encodeURIComponent(new URL(u, base).href)}`;
+  const wrap = (u) => {
+    try { return `${proxyBase}?url=${encodeURIComponent(new URL(u, base).href)}`; } catch { return u; }
+  };
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (!t) return line;
