@@ -656,8 +656,10 @@ function initTV() {
   setInterval(() => {
     if (document.hidden) return;
     const v = T()?.video;
-    html.classList.toggle('tv-picture', !!v && !!O().state.current && v.readyState >= 2 && !v.ended && v.videoWidth > 0);
-    if (O()) syncPicture();
+    const pic = !!v && !!O().state.current && v.readyState >= 2 && !v.ended && v.videoWidth > 0;
+    const changed = html.classList.contains('tv-picture') !== pic;
+    html.classList.toggle('tv-picture', pic);
+    if (changed && O()) syncPicture();
   }, 700);
 
   // ---------- Background colour ----------
@@ -3207,19 +3209,18 @@ function initTV() {
         ${row('Frames', esc(frText), `tvi-frames${frCls ? ` ${frCls}` : ''}`)}
         ${row('Buffer', esc(bufText), 'tvi-buf')}
         ${row('Sound', heard === null ? 'unknown on this browser' : heard ? '✓ playing' : '⚠ no audio decoded', heard === false ? 'bad' : heard ? 'good' : '')}
-        ${row('File', 'reading…', 'tvi-file')}
-        ${row('Contains', 'reading…', 'tvi-contains')}
+        ${row('Format', 'reading…', 'tvi-format')}
         ${diag ? row('Last fault', `${esc(labels[diag.fault] || diag.fault)} (${esc(diag.code)}): ${esc(diag.summary)}`, 'bad') : ''}
         ${(si.warnings || []).length ? row('Notes', (si.warnings || []).map(esc).join('<br>'), 'bad') : ''}
         ${problems.length ? row('Last problem', problems.map(esc).join('<br>'), 'bad') : ''}
       </dl><button class="tvc-opt" data-k="o:close">Close</button></div>`;
       T().probeStream?.().then((p) => {
-        const f = controls.querySelector('.tvi-file'), c = controls.querySelector('.tvi-contains');
-        if (!f || !c) return;
-        if (p.error) { f.textContent = 'couldn’t read'; c.textContent = p.error; return; }
-        f.textContent = p.container || 'unknown';
-        c.innerHTML = (p.streams.length ? p.streams.map(esc).join(' · ') : 'nothing recognised') + (p.problems.length ? `<br><span class="bad">⚠ ${p.problems.map(esc).join('<br>⚠ ')}</span>` : '');
-      }).catch((e) => { const f = controls.querySelector('.tvi-file'); if (f) f.textContent = `couldn’t read: ${e.message}`; });
+        const f = controls.querySelector('.tvi-format');
+        if (!f) return;
+        if (p.error) { f.textContent = `couldn’t read (${p.error})`; return; }
+        f.innerHTML = [p.container || 'unknown', ...(p.streams.length ? p.streams : ['nothing recognised'])].map(esc).join(' · ')
+          + (p.problems.length ? `<br><span class="bad">⚠ ${p.problems.map(esc).join('<br>⚠ ')}</span>` : '');
+      }).catch((e) => { const f = controls.querySelector('.tvi-format'); if (f) f.textContent = `couldn’t read: ${e.message}`; });
     } else if (controlsMenu) {
       const list = controlsMenu === 'audio' ? tr.audio : [{ key: 'off', label: 'Off', on: !tr.text.some((x) => x.on) }, ...tr.text];
       menu = `<div class="tvc-menu"><h3>${controlsMenu === 'audio' ? 'Audio' : 'Captions'}</h3>${list.map((o) => `<button class="tvc-opt${o.on ? ' on' : ''}" data-k="o:${esc(o.key)}">${o.on ? '✓ ' : ''}${esc(o.label)}</button>`).join('')}</div>`;
@@ -3279,7 +3280,13 @@ function initTV() {
       };
     }
     if (controlsMenu === 'eps' && epsData && epsFocusNow) { epsFocusNow = false; const row = controls.querySelector('.tvc-eps .tvd-ep.now') || controls.querySelector('.tvc-eps .tvd-ep'); row?.focus(); row?.scrollIntoView({ block: 'center' }); }
-    q('[data-k="info"]').onclick = () => { controlsMenu = 'info'; paintControls(); controls.querySelector('.tvc-opt')?.focus(); };
+    q('[data-k="info"]').onclick = () => {
+      controlsMenu = 'info';
+      paintControls();
+      controls.querySelector('.tvc-opt')?.focus({ preventScroll: true });
+      const infoEl = controls.querySelector('.tvc-info');
+      if (infoEl) infoEl.scrollTop = 0;
+    };
     q('[data-k="guide"]')?.addEventListener('click', () => { closeControls(); openHome(); });
     for (const b of controls.querySelectorAll('.tvc-opt')) {
       b.onclick = () => {

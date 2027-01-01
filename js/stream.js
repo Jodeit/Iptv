@@ -17,9 +17,9 @@ export const setAirPlay = (on) => { airPlay = !!on; };
 // Seconds to keep buffered ahead: a bigger cushion rides out slow providers and proxies.
 // preroll = seconds to build up before a movie file starts playing.
 const BUFFER_LEVELS = {
-  normal: { ahead: 45, hls: 60, preroll: 0, tsStash: 1024 * 1024, tsPreroll: 3.0 },
-  large: { ahead: 150, hls: 180, preroll: 20, tsStash: 2 * 1024 * 1024, tsPreroll: 4.5 },
-  max: { ahead: 400, hls: 400, preroll: 45, tsStash: 4 * 1024 * 1024, tsPreroll: 6.0 },
+  normal: { ahead: 45, hls: 60, preroll: 0, tsPreroll: 3.5 },
+  large: { ahead: 150, hls: 180, preroll: 20, tsPreroll: 5.5 },
+  max: { ahead: 400, hls: 400, preroll: 45, tsPreroll: 8.0 },
 };
 let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
@@ -56,8 +56,33 @@ export class StreamPlayer {
 
   metrics() { return this.health.metrics(); }
 
+  cancelRebuffer() {
+    if (this._rebufferTimer) { clearInterval(this._rebufferTimer); this._rebufferTimer = 0; }
+    this._rebuffering = false;
+  }
+
+  holdLiveBuffer(token) {
+    if (this._rebuffering) return;
+    const target = Math.min(3.5, bufferLevel.tsPreroll || 3.5);
+    this._rebuffering = true;
+    this._lastRebufferAt = Date.now();
+    const v = this.video;
+    v.pause?.();
+    const started = Date.now();
+    this._rebufferTimer = setInterval(() => {
+      if (token !== this.token || !this._rebuffering) { this.cancelRebuffer(); return; }
+      if (this.bufferedAhead() >= target || Date.now() - started >= 4500) {
+        this.cancelRebuffer();
+        if (token === this.token) v.play?.()?.catch?.(() => {});
+      }
+    }, 150);
+  }
+
   destroy() {
     clearInterval(this.watchdog);
+    this.cancelRebuffer();
+    this._rebufferCleanup?.();
+    this._rebufferCleanup = null;
     this._cleanup?.();
     this._cleanup = null;
     this.probeAc?.abort?.();
@@ -280,7 +305,7 @@ export class StreamPlayer {
     this.watchdog = setInterval(() => {
       if (token !== this.token) return clearInterval(this.watchdog);
       const v = this.video;
-      if (v.paused || v.currentTime !== last || v.webkitCurrentPlaybackTargetIsWireless) { last = v.currentTime; stalled = 0; return; }
+      if ((v.paused && !this._rebuffering) || v.currentTime !== last || v.webkitCurrentPlaybackTargetIsWireless) { last = v.currentTime; stalled = 0; return; }
       stalled += 2;
       const limit = this.lastEngine === 'mpegts' ? 12 : 20;
       if (stalled >= limit) this.recover(token, 'stream stalled');
@@ -326,6 +351,7 @@ export class StreamPlayer {
   // (HLS sync position or a live seekable range), otherwise reconnects cleanly to live.
   goLive() {
     if (!this.live) return null;
+    this.cancelRebuffer();
     const v = this.video;
     if (this.hls && Number.isFinite(this.hls.liveSyncPosition) && this.hls.liveSyncPosition > 0) {
       v.currentTime = this.hls.liveSyncPosition;
@@ -527,17 +553,30 @@ export class StreamPlayer {
       const type = /\.flv(\?|$)/i.test(url) ? 'flv' : 'mpegts';
       const p = mpegts.createPlayer({ type, isLive: true, url }, {
         enableWorker: mpegtsWorker,
-        // Buffer before starting and don't keep jumping to the live edge: smoother on slow links.
-        enableStashBuffer: true,
-        stashInitialSize: bufferLevel.tsStash,
+        isLive: true,
+        lazyLoad: false,
+        // Disable mpegts.js's 1–5 MB IOController stash dam so bytes flow straight to MSE
+        // instead of starving the video buffer between bursts.
+        enableStashBuffer: false,
         liveBufferLatencyChasing: false,
         autoCleanupSourceBuffer: true,
         autoCleanupMaxBackwardDuration: 30,
         autoCleanupMinBackwardDuration: 15,
         fixAudioTimestampGap: true,
+        reuseRedirectedURL: true,
       });
       this.ts = p;
       const v = this.video;
+      const onWaitingRebuffer = () => {
+        if (token === this.token && this.live && this.lastEngine === 'mpegts'
+          && !this._rebuffering && !v.paused && this.bufferedAhead() < 0.6
+          && Date.now() - (this._lastRebufferAt || 0) >= 5000) {
+          this.holdLiveBuffer(token);
+        }
+      };
+      this._rebufferCleanup?.();
+      v.addEventListener('waiting', onWaitingRebuffer);
+      this._rebufferCleanup = () => v.removeEventListener('waiting', onWaitingRebuffer);
       p.on(mpegts.Events.STATISTICS_INFO, (s) => {
         if (s.speed) this.health.speed(s.speed * 1024);
         if (v.paused && s.speed) this.progress(token, 'Receiving', `${Math.round(s.speed)} KB/s`, this.bufferedAhead() / 3);
@@ -564,7 +603,7 @@ export class StreamPlayer {
         clearTimeout(t);
         v.removeEventListener('loadedmetadata', ok);
         const target = bufferLevel.tsPreroll || 0;
-        const maxWait = Math.min(9000, target * 2500);
+        const maxWait = Math.min(10000, target * 2500);
         if (!target || this.bufferedAhead() >= target) { done(); return; }
         const waitStart = Date.now();
         poll = setInterval(() => {
@@ -576,6 +615,8 @@ export class StreamPlayer {
         if (settled) return;
         settled = true;
         cleanup();
+        this._rebufferCleanup?.();
+        this._rebufferCleanup = null;
         reject(new Error('mpegts timeout'));
       }, 15000);
       p.on(mpegts.Events.ERROR, (type, detail, info) => {
@@ -583,6 +624,8 @@ export class StreamPlayer {
         if (settled) return;
         settled = true;
         cleanup();
+        this._rebufferCleanup?.();
+        this._rebufferCleanup = null;
         const extra = info?.code > 0 ? ` (HTTP ${info.code})` : info?.msg ? ` (${info.msg})` : '';
         reject(new Error(`${type}: ${detail}${extra}`));
       });

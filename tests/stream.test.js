@@ -186,3 +186,35 @@ test('tuningOverlayState resets per stall and points to provider or network inst
   assert.equal(r.show, true);
   assert.equal(r.title, 'Tuning to TBS HD…');
 });
+
+test('holdLiveBuffer pauses until cushion refills and cancelRebuffer aborts cleanly', async () => {
+  const player = playerForRecovery(true);
+  let paused = false;
+  let played = 0;
+  let ahead = 0.2;
+  player.video = {
+    pause: () => { paused = true; },
+    play: () => { paused = false; played++; return Promise.resolve(); },
+  };
+  player.bufferedAhead = () => ahead;
+
+  player.holdLiveBuffer(1);
+  assert.equal(paused, true);
+  assert.equal(player._rebuffering, true);
+
+  // Buffer refills to target (3.5s) -> resumes playback and clears _rebuffering
+  ahead = 3.6;
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(player._rebuffering, false);
+  assert.equal(paused, false);
+  assert.equal(played, 1);
+
+  // cancelRebuffer clears an active hold without calling play()
+  ahead = 0.1;
+  player.holdLiveBuffer(1);
+  assert.equal(player._rebuffering, true);
+  player.cancelRebuffer();
+  assert.equal(player._rebuffering, false);
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(played, 1);
+});
