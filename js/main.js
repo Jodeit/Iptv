@@ -93,19 +93,31 @@ setBufferLevel(settings.buffer || defaultBuffer);
 
 // ---------- Guide (EPG) ----------
 // Guide requests go direct when the server allows it, otherwise through the proxy.
-async function smartFetch(url) {
+function timedSignal(extSignal, ms = 30000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  const onAbort = () => ac.abort();
+  extSignal?.addEventListener?.('abort', onAbort, { once: true });
+  if (extSignal?.aborted) ac.abort();
+  return { signal: ac.signal, done: () => { clearTimeout(timer); extSignal?.removeEventListener?.('abort', onAbort); } };
+}
+
+async function smartFetch(url, { signal = null, timeoutMs = 30000 } = {}) {
   const plan = proxyPlan(url);
   if (plan !== 'proxy-first') {
-    try { return await fetch(url); } catch {
+    const t = timedSignal(signal, timeoutMs);
+    try { return await fetch(url, { signal: t.signal }); } catch (err) {
+      if (signal?.aborted) throw err;
       if (plan === 'direct') throw new Error('blocked');
       markBlocked(url);
-    }
+    } finally { t.done(); }
   }
-  return fetch(proxied(url));
+  const t = timedSignal(signal, timeoutMs);
+  try { return await fetch(proxied(url), { signal: t.signal }); } finally { t.done(); }
 }
 
 async function fetchJsonSmart(url, onProgress) {
-  const res = await smartFetch(url);
+  const res = await smartFetch(url, { timeoutMs: 45000 });
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   const parts = [];
   await readBody(res, (t) => parts.push(t), onProgress);
@@ -1280,7 +1292,10 @@ async function loadPlaylistTimed(url, name, opts = {}) {
 
 // quiet: a background refresh (no loading screen, no error toast; applied only while this playlist is still showing).
 // revalidate: show the saved copy straight away, whatever its age, and refresh it in the background.
+let playlistLoadSeq = 0;
 async function loadPlaylistInner(url, name, { fresh = true, quiet = false, revalidate = false, tid } = {}) {
+  const seq = quiet ? playlistLoadSeq : ++playlistLoadSeq;
+  const stale = () => !quiet && seq !== playlistLoadSeq;
   const xt = parseXtream(url);
   if (xt) {
     secrets.add(xt.password);
@@ -1291,11 +1306,13 @@ async function loadPlaylistInner(url, name, { fresh = true, quiet = false, reval
   }
   name = name || hostOf(url) || 'Playlist';
   const key = playlistKey(url);
-  if (xt && await loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid)) return;
+  if (xt && await loadXtream(url, name, xt, key, { fresh, quiet, revalidate, seq }, tid)) return;
+  if (stale()) return;
   if (xt) trace.step(tid, 'xtream API unusable: using get.php');
   if (!quiet) state.xlib = null;
   if (!fresh) {
     const cached = await cacheGet(key);
+    if (stale()) return;
     if (cached?.channels?.length) {
       // An old copy (or one picked in Settings) shows at once and is brought up to date in the background, instead of
       // making you wait for the whole download.
@@ -1342,6 +1359,7 @@ async function loadPlaylistInner(url, name, { fresh = true, quiet = false, reval
     const savedAt = Date.now();
     audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
     cachePut(key, { url, name, savedAt, channels, tvgUrl: channels.tvgUrl });
+    if (stale()) return;
     if (quiet) { applyRefreshed(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid); return; }
     setChannels(channels, name, { url, name, savedAt, tvgUrl: channels.tvgUrl }, tid);
     setLast({ url, name });
@@ -1349,6 +1367,7 @@ async function loadPlaylistInner(url, name, { fresh = true, quiet = false, reval
     hideLoading();
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
+    if (stale()) return;
     ui.hideLoading();
     const diag = classifyPlaylistLoad(err);
     audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
@@ -1380,10 +1399,12 @@ function applyRefreshed(channels, name, source, tid) {
 
 // ---------- Xtream API ----------
 // Returns true when handled (loaded, or failed with a message); false to fall back to get.php.
-async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid) {
+async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate, seq }, tid) {
+  const stale = () => !quiet && seq !== playlistLoadSeq;
   const lib = new XtreamLibrary(xt, fetchJsonSmart);
   if (!fresh) {
     const cached = await cacheGet(key);
+    if (stale()) return true;
     if (cached?.xtream && cached.channels) {
       const update = revalidate || Date.now() - cached.savedAt > (isTV ? TV_MAX_COPY_AGE : SAVED_COPY_REFRESH);
       Object.assign(lib, {
@@ -1410,8 +1431,10 @@ async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid)
   // categories instead of after them.
   try {
     await lib.init({ prefetchLive: !settings.contentFilter.on });
+    if (stale()) return true;
     trace.step(tid, 'xtream categories', { live: lib.cats.live.length, movie: lib.cats.movie.length, series: lib.cats.series.length });
   } catch (err) {
+    if (stale()) return true;
     trace.step(tid, 'xtream login failed', { error: err.message, status: err.status });
     if (quiet) { ui.hideLoading(); return true; } // keep the saved copy
     if (/refused the login/.test(err.message) || err.status === 401) {
@@ -1435,6 +1458,7 @@ async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid)
     const channels = await lib.live(cats, (p) => (p.phase === 'categories'
       ? ui.showLoading(`Loading live channels · ${p.done} of ${p.total} categories`, p.done / p.total)
       : ui.showLoading(`Downloading live channels · ${mb(p.received)}`, null)));
+    if (stale()) return true;
     trace.step(tid, 'xtream live channels', { channels: channels.length, categories: cats ? cats.length : 'all' });
     const savedAt = Date.now();
     audit.recordLoad({ url, name }, { ok: true, channels: channels.length });
@@ -1454,6 +1478,7 @@ async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate }, tid)
     hideLoading();
     setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
   } catch (err) {
+    if (stale()) return true;
     ui.hideLoading();
     const diag = classifyPlaylistLoad(err);
     audit.recordLoad({ url, name }, { ok: false, error: err.message, fault: diag.fault, code: diag.code });
@@ -1611,6 +1636,11 @@ function forgetPlaylist(url) {
     if (d.last?.url && playlistKey(d.last.url) === key) d.last = null;
   });
   cacheDelete(key);
+  cacheDelete(`vod-all:${key}:movie`);
+  cacheDelete(`vod-all:${key}:series`);
+  cacheDelete(`catalog:${key}:movie`);
+  cacheDelete(`catalog:${key}:series`);
+  cacheDelete(`series-counts:${key}`);
   renderSaved();
 }
 

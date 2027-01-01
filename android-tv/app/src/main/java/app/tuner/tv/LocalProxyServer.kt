@@ -18,7 +18,10 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -39,14 +42,18 @@ class LocalProxyServer {
         val HLS_URL_RE = Regex("\\.m3u8(\\?|$)", RegexOption.IGNORE_CASE)
         val URI_ATTR_RE = Regex("URI=\"([^\"]+)\"")
         const val MAX_HEADER_BYTES = 64 * 1024
+        const val MAX_HLS_BYTES = 2 * 1024 * 1024
+        const val MAX_UA_CACHE = 200
         const val MAX_REDIRECTS = 6
         const val CONNECT_TIMEOUT_MS = 15_000
-        const val READ_TIMEOUT_MS = 30_000
+        const val READ_TIMEOUT_MS = 120_000
         const val COPY_BUFFER_BYTES = 32 * 1024
     }
 
     private val running = AtomicBoolean(false)
     private val uaByHost = ConcurrentHashMap<String, String>()
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val activeConns = ConcurrentHashMap.newKeySet<HttpURLConnection>()
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
     private var acceptThread: Thread? = null
@@ -63,9 +70,16 @@ class LocalProxyServer {
     fun start() {
         if (!running.compareAndSet(false, true)) return
         val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-        val pool = Executors.newCachedThreadPool { r ->
+        val pool = ThreadPoolExecutor(
+            4,
+            24,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(128),
+        ) { r ->
             Thread(r, "tuner-proxy-worker").apply { isDaemon = true }
         }
+        pool.allowCoreThreadTimeOut(true)
         serverSocket = socket
         executor = pool
         port = socket.localPort
@@ -73,7 +87,11 @@ class LocalProxyServer {
             while (running.get()) {
                 try {
                     val client = socket.accept()
-                    pool.execute { handleClient(client) }
+                    try {
+                        pool.execute { handleClient(client) }
+                    } catch (_: RejectedExecutionException) {
+                        try { client.close() } catch (_: IOException) {}
+                    }
                 } catch (_: IOException) {
                     if (!running.get()) break
                 }
@@ -84,11 +102,23 @@ class LocalProxyServer {
         }
     }
 
+    fun closeActive() {
+        for (c in activeConns) {
+            try { c.disconnect() } catch (_: Exception) {}
+        }
+        activeConns.clear()
+        for (s in activeSockets) {
+            try { s.close() } catch (_: IOException) {}
+        }
+        activeSockets.clear()
+    }
+
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         try { serverSocket?.close() } catch (_: IOException) {}
         serverSocket = null
         port = 0
+        closeActive()
         executor?.shutdownNow()
         executor = null
         acceptThread = null
@@ -139,7 +169,7 @@ class LocalProxyServer {
 
         val rangeHeader = requestHeaders.entries.firstOrNull { it.key.equals("range", ignoreCase = true) }?.value
         val result = try {
-            openUpstream(targetUrl, rangeHeader)
+            openUpstream(targetUrl, rangeHeader, if (method.equals("HEAD", ignoreCase = true)) "HEAD" else "GET")
         } catch (err: Exception) {
             return textResp(
                 502,
@@ -150,6 +180,7 @@ class LocalProxyServer {
         }
 
         val upstream = result.conn
+        activeConns.add(upstream)
         val finalUrl = result.finalUrl
         val status = result.status
         val contentType = upstream.contentType ?: ""
@@ -166,11 +197,37 @@ class LocalProxyServer {
         if (!contentRange.isNullOrEmpty()) extra["Content-Range"] = contentRange
         if (!acceptRanges.isNullOrEmpty()) extra["Accept-Ranges"] = acceptRanges
 
+        val isHead = method.equals("HEAD", ignoreCase = true)
+        if (isHead) {
+            val (mime, enc) = parseMimeAndEncoding(contentType)
+            if (contentType.isNotEmpty()) extra["Content-Type"] = contentType
+            if (contentLength >= 0L) extra["Content-Length"] = contentLength.toString()
+            activeConns.remove(upstream)
+            try { upstream.disconnect() } catch (_: Exception) {}
+            return resp(status, statusMsg, mime, enc, extra, ByteArrayInputStream(ByteArray(0)))
+        }
+
         val looksHls = contentType.contains("mpegurl", ignoreCase = true) || HLS_URL_RE.containsMatchIn(finalUrl)
-        if (status in 200..299 && looksHls) {
+        if (status in 200..299 && looksHls && contentLength <= MAX_HLS_BYTES) {
             return try {
-                val text = upstream.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val limited = readUpTo(upstream.inputStream, MAX_HLS_BYTES)
+                if (limited.overflow) {
+                    val (mime, enc) = parseMimeAndEncoding(contentType)
+                    if (contentType.isNotEmpty()) extra["Content-Type"] = contentType
+                    if (contentLength >= 0L) extra["Content-Length"] = contentLength.toString()
+                    val combined = java.io.SequenceInputStream(ByteArrayInputStream(limited.bytes), BufferedInputStream(upstream.inputStream, 64 * 1024))
+                    val wrapped = object : FilterInputStream(combined) {
+                        override fun close() {
+                            activeConns.remove(upstream)
+                            try { upstream.disconnect() } catch (_: Exception) {}
+                            try { super.close() } catch (_: IOException) {}
+                        }
+                    }
+                    return resp(status, statusMsg, mime, enc, extra, wrapped)
+                }
+                activeConns.remove(upstream)
                 upstream.disconnect()
+                val text = String(limited.bytes, Charsets.UTF_8)
                 if (text.contains("#EXT-X-")) {
                     val bytes = rewriteHls(text, finalUrl, "/proxy").toByteArray(Charsets.UTF_8)
                     extra["Content-Type"] = "application/vnd.apple.mpegurl"
@@ -178,12 +235,12 @@ class LocalProxyServer {
                     resp(status, statusMsg, "application/vnd.apple.mpegurl", "utf-8", extra, ByteArrayInputStream(bytes))
                 } else {
                     val (mime, enc) = parseMimeAndEncoding(contentType.ifEmpty { "text/plain; charset=utf-8" })
-                    val bytes = text.toByteArray(Charsets.UTF_8)
                     extra["Content-Type"] = contentType.ifEmpty { "text/plain; charset=utf-8" }
-                    extra["Content-Length"] = bytes.size.toString()
-                    resp(status, statusMsg, mime, enc ?: "utf-8", extra, ByteArrayInputStream(bytes))
+                    extra["Content-Length"] = limited.bytes.size.toString()
+                    resp(status, statusMsg, mime, enc ?: "utf-8", extra, ByteArrayInputStream(limited.bytes))
                 }
             } catch (err: Exception) {
+                activeConns.remove(upstream)
                 try { upstream.disconnect() } catch (_: Exception) {}
                 textResp(502, "Bad Gateway", "Upstream error: ${err.message ?: err.javaClass.simpleName}", mapOf("x-proxy-error" to "upstream-unreachable"))
             }
@@ -198,21 +255,38 @@ class LocalProxyServer {
             upstream.errorStream
         }
         if (rawStream == null) {
+            activeConns.remove(upstream)
             try { upstream.disconnect() } catch (_: Exception) {}
             extra["Content-Length"] = "0"
             return resp(status, statusMsg, mime, enc, extra, ByteArrayInputStream(ByteArray(0)))
         }
         val wrapped = object : FilterInputStream(BufferedInputStream(rawStream, 64 * 1024)) {
             override fun close() {
-                try { super.close() } finally {
-                    try { upstream.disconnect() } catch (_: Exception) {}
-                }
+                activeConns.remove(upstream)
+                try { upstream.disconnect() } catch (_: Exception) {}
+                try { super.close() } catch (_: IOException) {}
             }
         }
         return resp(status, statusMsg, mime, enc, extra, wrapped)
     }
 
-    private fun openUpstream(targetUrl: URL, rangeHeader: String?): UpstreamResult {
+    private data class ReadResult(val bytes: ByteArray, val overflow: Boolean)
+
+    private fun readUpTo(stream: InputStream, maxBytes: Int): ReadResult {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            if (n > 0) {
+                baos.write(buf, 0, n)
+                if (baos.size() > maxBytes) return ReadResult(baos.toByteArray(), true)
+            }
+        }
+        return ReadResult(baos.toByteArray(), false)
+    }
+
+    private fun openUpstream(targetUrl: URL, rangeHeader: String?, method: String = "GET"): UpstreamResult {
         val hostKey = targetUrl.authority ?: targetUrl.host
         val knownUa = uaByHost[hostKey]
         val order = if (knownUa != null) listOf(knownUa) + UAS.filter { it != knownUa } else UAS
@@ -220,13 +294,16 @@ class LocalProxyServer {
         for (i in order.indices) {
             val ua = order[i]
             val attempt = try {
-                openFollowingRedirects(targetUrl, ua, rangeHeader)
+                openFollowingRedirects(targetUrl, ua, rangeHeader, method)
             } catch (err: Exception) {
                 lastErr = err
                 throw err
             }
             if (attempt.status !in REFUSED || i == order.lastIndex) {
-                if (attempt.status !in REFUSED) uaByHost[hostKey] = ua
+                if (attempt.status !in REFUSED) {
+                    if (uaByHost.size > MAX_UA_CACHE) uaByHost.clear()
+                    uaByHost[hostKey] = ua
+                }
                 return attempt
             }
             try { attempt.conn.disconnect() } catch (_: Exception) {}
@@ -250,10 +327,11 @@ class LocalProxyServer {
 
     private fun handleClient(client: Socket) {
         var conn: HttpURLConnection? = null
+        activeSockets.add(client)
         try {
             client.soTimeout = READ_TIMEOUT_MS
             client.tcpNoDelay = true
-            val input = client.getInputStream()
+            val input = BufferedInputStream(client.getInputStream(), 8192)
             val out = BufferedOutputStream(client.getOutputStream(), 64 * 1024)
 
             val head = readHeaders(input) ?: return
@@ -307,8 +385,9 @@ class LocalProxyServer {
                 return
             }
 
+            val isHead = method == "HEAD"
             val result = try {
-                openUpstream(targetUrl, rangeHeader)
+                openUpstream(targetUrl, rangeHeader, if (isHead) "HEAD" else "GET")
             } catch (err: Exception) {
                 sendText(
                     out,
@@ -320,6 +399,7 @@ class LocalProxyServer {
                 return
             }
             conn = result.conn
+            activeConns.add(conn)
             val finalUrl = result.finalUrl
             val status = result.status
 
@@ -338,17 +418,51 @@ class LocalProxyServer {
             if (!contentRange.isNullOrEmpty()) extra["Content-Range"] = contentRange
             if (!acceptRanges.isNullOrEmpty()) extra["Accept-Ranges"] = acceptRanges
 
+            if (isHead) {
+                if (contentType.isNotEmpty()) extra["Content-Type"] = contentType
+                if (contentLength >= 0L) extra["Content-Length"] = contentLength.toString()
+                writeResponseHead(out, status, statusMsg, extra)
+                out.flush()
+                return
+            }
+
             val looksHls = contentType.contains("mpegurl", ignoreCase = true) || HLS_URL_RE.containsMatchIn(finalUrl)
-            if (status in 200..299 && looksHls) {
-                val text = upstream.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                if (text.contains("#EXT-X-")) {
-                    val rewritten = rewriteHls(text, finalUrl, "$baseUrl/proxy")
-                    extra["Content-Type"] = "application/vnd.apple.mpegurl"
-                    sendBytes(out, status, statusMsg, rewritten.toByteArray(Charsets.UTF_8), extra)
-                } else {
-                    extra["Content-Type"] = if (contentType.isNotEmpty()) contentType else "text/plain; charset=utf-8"
-                    sendBytes(out, status, statusMsg, text.toByteArray(Charsets.UTF_8), extra)
+            if (status in 200..299 && looksHls && contentLength <= MAX_HLS_BYTES) {
+                val limited = readUpTo(upstream.inputStream, MAX_HLS_BYTES)
+                if (!limited.overflow) {
+                    val text = String(limited.bytes, Charsets.UTF_8)
+                    if (text.contains("#EXT-X-")) {
+                        val rewritten = rewriteHls(text, finalUrl, "$baseUrl/proxy")
+                        extra["Content-Type"] = "application/vnd.apple.mpegurl"
+                        sendBytes(out, status, statusMsg, rewritten.toByteArray(Charsets.UTF_8), extra)
+                    } else {
+                        extra["Content-Type"] = if (contentType.isNotEmpty()) contentType else "text/plain; charset=utf-8"
+                        sendBytes(out, status, statusMsg, limited.bytes, extra)
+                    }
+                    return
                 }
+                if (contentType.isNotEmpty()) extra["Content-Type"] = contentType
+                extra["Transfer-Encoding"] = "chunked"
+                writeResponseHead(out, status, statusMsg, extra)
+                out.write("${limited.bytes.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+                out.write(limited.bytes)
+                out.write("\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val buf = ByteArray(COPY_BUFFER_BYTES)
+                BufferedInputStream(upstream.inputStream, 64 * 1024).use { src ->
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            out.write("${n.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+                            out.write(buf, 0, n)
+                            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+                            out.flush()
+                        }
+                    }
+                }
+                out.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
                 return
             }
 
@@ -403,21 +517,22 @@ class LocalProxyServer {
         } catch (_: Exception) {
             // Client closed or upstream dropped mid-stream; cleanup runs in finally.
         } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+            conn?.let { activeConns.remove(it); try { it.disconnect() } catch (_: Exception) {} }
+            activeSockets.remove(client)
             try { client.close() } catch (_: IOException) {}
         }
     }
 
     private data class UpstreamResult(val conn: HttpURLConnection, val finalUrl: String, val status: Int)
 
-    private fun openFollowingRedirects(start: URL, ua: String, rangeHeader: String?): UpstreamResult {
+    private fun openFollowingRedirects(start: URL, ua: String, rangeHeader: String?, method: String = "GET"): UpstreamResult {
         var current = start
         for (hop in 0 until MAX_REDIRECTS) {
             val c = (current.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
-                requestMethod = "GET"
+                requestMethod = method
                 setRequestProperty("Accept", "*/*")
                 setRequestProperty("User-Agent", ua)
                 if (!rangeHeader.isNullOrEmpty()) setRequestProperty("Range", rangeHeader)

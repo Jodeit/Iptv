@@ -61,3 +61,51 @@ test('keeps known age ratings while retrying titles with no rating weekly', () =
   assert.equal(metaRecordFresh(oldUnknown, now), false);
   assert.equal(metaRecordFresh(recentUnknown, now), true);
 });
+
+test('push snapshots profile and document before awaiting keysFor so switching cannot overwrite old profile', async () => {
+  const uploaded = [];
+  const oldProfile = { id: 'old-id', token: 'old-tok', version: 1, name: 'Old', rev: '' };
+  const newProfile = { id: 'new-id', token: 'new-tok', version: 1, name: 'New', rev: '' };
+  let active = oldProfile;
+  let releaseKeys;
+  const oldKeyPromise = new Promise((r) => { releaseKeys = r; });
+
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const instance = Object.create(Profiles.prototype);
+  Object.assign(instance, {
+    status: { state: 'local', message: '' },
+    _dirty: true,
+    dirtySeq: 1,
+    pushing: null,
+    timer: 0,
+    doc: { name: 'Old', playlists: [{ url: 'https://old.example' }], playlistsRemoved: {}, favs: {}, favsRemoved: {}, progress: {}, tmdbMeta: {}, updatedAt: 1 },
+    onStatus: () => {},
+    onLog: () => {},
+    active: () => active,
+    saveMeta: () => {},
+    keysFor: async (p) => {
+      if (p.id === 'old-id') await oldKeyPromise;
+      return { id: p.id, key };
+    },
+    api: async (path, opts) => {
+      uploaded.push({ path, data: opts.body.data });
+      return { status: 200, ok: true, data: { version: 2 } };
+    },
+  });
+
+  const p = instance.push(oldProfile, instance.doc);
+  // Simulate immediate switch to new profile before old push finishes keysFor
+  active = newProfile;
+  instance.doc = { name: 'New', playlists: [{ url: 'https://new.example' }], playlistsRemoved: {}, favs: {}, favsRemoved: {}, progress: {}, tmdbMeta: {}, updatedAt: 2 };
+  releaseKeys();
+  await p;
+
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploaded[0].path, 'profile/old-id');
+  // Decrypt uploaded payload to verify it contains Old, NOT New
+  const [ivB64, ctB64] = uploaded[0].data.split('.');
+  const dec = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const plain = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: dec(ivB64) }, key, dec(ctB64))));
+  assert.equal(plain.name, 'Old');
+  assert.equal(plain.playlists[0].url, 'https://old.example');
+});

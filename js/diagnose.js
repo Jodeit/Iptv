@@ -22,8 +22,11 @@ function canPlay(type) {
   try { return !!window.MediaSource?.isTypeSupported(type); } catch { return false; }
 }
 
-export async function probe(src, { timeoutMs = 8000, maxBytes = 64 * 1024 } = {}) {
+export async function probe(src, { timeoutMs = 8000, maxBytes = 64 * 1024, signal = null } = {}) {
   const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  signal?.addEventListener?.('abort', onAbort, { once: true });
+  if (signal?.aborted) ac.abort();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   const out = { src };
   try {
@@ -55,6 +58,7 @@ export async function probe(src, { timeoutMs = 8000, maxBytes = 64 * 1024 } = {}
     out.error = ac.signal.aborted ? `no data within ${timeoutMs / 1000}s` : 'request blocked or failed (CORS, mixed content or network)';
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
   }
   return out;
 }

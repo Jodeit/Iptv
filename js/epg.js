@@ -23,6 +23,9 @@ export class Guide {
   }
 
   reset() {
+    this.gen = (this.gen || 0) + 1;
+    this.ac?.abort?.();
+    this.ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
     this.source = null;
     this.byChannel = new Map(); // channel.id → { at, programmes }
     this.queue = [];
@@ -106,6 +109,7 @@ export class Guide {
 
   pump() {
     this.trimQueue();
+    const gen = this.gen;
     // Urgent (on screen) first; the background crawl only uses what is left over.
     while (this.active < PARALLEL && (this.queue.length || this.bgQueue.length)) {
       const bg = !this.queue.length;
@@ -113,8 +117,9 @@ export class Guide {
       if (bg && (this.inFlight.has(job.id) || this.byChannel.has(job.id))) { this.bgDone++; continue; }
       this.active++;
       this.inFlight.add(job.id);
-      this.loadShort(job).finally(() => {
-        this.active--;
+      this.loadShort(job, gen).finally(() => {
+        if (gen !== this.gen) return;
+        this.active = Math.max(0, this.active - 1);
         this.inFlight.delete(job.id);
         if (bg) this.bgDone++;
         this.pump();
@@ -127,9 +132,11 @@ export class Guide {
   // fills the guide; otherwise every channel's short guide is fetched slowly in the background.
   loadBulk(channels) {
     if (!this.source?.xtream || this.bulkState !== 'none') return;
+    const gen = this.gen;
     const { server, username, password } = this.source.xtream;
     this.bulkState = 'loading';
     this.loadXmltv(`${server}/xmltv.php?${new URLSearchParams({ username, password })}`).then(() => {
+      if (gen !== this.gen) return;
       this.bulkState = this.xmltvState === 'ready' && this.xmltv?.size ? 'ready' : 'failed';
       // Channels the lineup file does not cover (no guide id, or an id it lacks) fall back to one request each.
       const missing = this.bulkState === 'failed' ? channels : channels.filter((c) => !(c.tvgId && this.xmltv.get(c.tvgId)?.length));
@@ -164,12 +171,15 @@ export class Guide {
     return { state: 'ready', done: 0, total: 0 };
   }
 
-  async loadShort({ id, streamId }) {
-    const { server, username, password } = this.source.xtream;
+  async loadShort({ id, streamId }, gen = this.gen) {
+    const xt = this.source?.xtream;
+    if (!xt) return;
+    const { server, username, password } = xt;
     const q = new URLSearchParams({ username, password, action: 'get_short_epg', stream_id: streamId, limit: '12' });
     let programmes = [];
     try {
-      const res = await this.fetcher(`${server}/player_api.php?${q}`);
+      const res = await this.fetcher(`${server}/player_api.php?${q}`, { signal: this.ac?.signal });
+      if (gen !== this.gen) return;
       if (res.ok) {
         const data = await res.json();
         programmes = (data?.epg_listings || []).map((e) => ({
@@ -180,12 +190,23 @@ export class Guide {
         })).filter((p) => p.stop > p.start).sort((a, b) => a.start - b.start);
       }
     } catch { /* leave empty; retried after TTL */ }
+    if (gen !== this.gen) return;
+    if (this.byChannel.size > 3000) {
+      const drop = this.byChannel.size - 2500;
+      let i = 0;
+      for (const k of this.byChannel.keys()) {
+        this.byChannel.delete(k);
+        if (++i >= drop) break;
+      }
+    }
     this.byChannel.set(id, { at: Date.now(), programmes });
     this.onUpdate?.([id]);
   }
 
   // ---------- XMLTV ----------
-  async loadXmltv(url = this.source.tvgUrl) {
+  async loadXmltv(url = this.source?.tvgUrl) {
+    if (!url) return;
+    const gen = this.gen;
     this.xmltvState = 'loading';
     const wanted = this.wantedIds;
     const map = new Map();
@@ -193,25 +214,33 @@ export class Guide {
     const from = now - 3 * 3600 * 1000;
     const to = now + 24 * 3600 * 1000;
     try {
-      const res = await this.fetcher(url);
+      const res = await this.fetcher(url, { signal: this.ac?.signal });
+      if (gen !== this.gen) return;
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       let body = res.body;
       // Gzipped files served without Content-Encoding still need unpacking.
       const [peek, rest] = body.tee();
-      const first = await peek.getReader().read();
+      const peekReader = peek.getReader();
+      let first;
+      try { first = await peekReader.read(); } finally { peekReader.cancel().catch(() => {}); }
+      if (gen !== this.gen) { rest.cancel().catch(() => {}); return; }
       body = rest;
-      if (first.value?.[0] === 0x1f && first.value?.[1] === 0x8b) body = body.pipeThrough(new DecompressionStream('gzip'));
+      if (first?.value?.[0] === 0x1f && first?.value?.[1] === 0x8b) body = body.pipeThrough(new DecompressionStream('gzip'));
       const reader = body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
       for (;;) {
         const { value, done } = await reader.read();
+        if (gen !== this.gen) { reader.cancel().catch(() => {}); return; }
         if (value) buf += value;
         let end;
         while ((end = buf.indexOf('</programme>')) >= 0) {
           const startTag = buf.lastIndexOf('<programme', end);
+          if (startTag < 0) { buf = buf.slice(end + 12); continue; }
           const block = buf.slice(startTag, end);
           buf = buf.slice(end + 12);
-          const attrs = block.slice(0, block.indexOf('>'));
+          const gt = block.indexOf('>');
+          if (gt < 0) continue;
+          const attrs = block.slice(0, gt);
           const channel = attr(attrs, 'channel');
           if (wanted && !wanted.has(channel)) continue;
           const start = xmltvTime(attr(attrs, 'start'));
@@ -224,10 +253,12 @@ export class Guide {
         if (buf.length > 1 << 20) buf = buf.slice(-(1 << 16)); // skip huge non-programme sections
         if (done) break;
       }
+      if (gen !== this.gen) return;
       for (const list of map.values()) list.sort((a, b) => a.start - b.start);
       this.xmltv = map;
       this.xmltvState = 'ready';
     } catch {
+      if (gen !== this.gen) return;
       this.xmltvState = 'failed';
     }
     this.onUpdate?.(null);
@@ -240,18 +271,25 @@ export class Guide {
   }
 }
 
+const UTF8_DECODER = new TextDecoder();
 function b64(s) {
   if (!s) return '';
-  try { return new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))); } catch { return s; }
+  try { return UTF8_DECODER.decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))); } catch { return s; }
 }
 
+const ATTR_RES = new Map();
 function attr(s, name) {
-  const m = s.match(new RegExp(`\\s${name}="([^"]*)"`));
+  let re = ATTR_RES.get(name);
+  if (!re) { re = new RegExp(`\\s${name}="([^"]*)"`); ATTR_RES.set(name, re); }
+  const m = s.match(re);
   return m ? unescapeXml(m[1]) : '';
 }
 
+const TAG_RES = new Map();
 function tag(block, name) {
-  const m = block.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`));
+  let re = TAG_RES.get(name);
+  if (!re) { re = new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`); TAG_RES.set(name, re); }
+  const m = block.match(re);
   return m ? unescapeXml(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/, '$1')).trim() : '';
 }
 

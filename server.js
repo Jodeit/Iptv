@@ -85,8 +85,45 @@ async function proxy(req, res, target) {
   // HLS media playlists reference segments/keys by (often relative) URL: rewrite them
   // to absolute proxied URLs so every request keeps flowing through here.
   const looksHls = /mpegurl/i.test(type) || /\.m3u8(\?|$)/i.test(finalUrl);
-  if (looksHls && up.ok) {
-    const text = await up.text();
+  const declaredLen = Number(up.headers.get('content-length')) || 0;
+  const MAX_HLS_BYTES = 2 * 1024 * 1024;
+  if (looksHls && up.ok && declaredLen <= MAX_HLS_BYTES) {
+    let text;
+    try {
+      const reader = up.body?.getReader();
+      if (!reader) {
+        text = '';
+      } else {
+        const chunks = [];
+        let size = 0;
+        let overflow = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          chunks.push(value);
+          if (size > MAX_HLS_BYTES) { overflow = true; break; }
+        }
+        if (overflow) {
+          res.socket?.setNoDelay(true);
+          res.writeHead(up.status, out);
+          for (const c of chunks) res.write(c);
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!res.write(value)) await new Promise((r) => res.once('drain', r));
+          }
+          return res.end();
+        }
+        const merged = new Uint8Array(size);
+        let o = 0;
+        for (const c of chunks) { merged.set(c, o); o += c.byteLength; }
+        text = new TextDecoder().decode(merged);
+      }
+    } catch (err) {
+      if (!ac.signal.aborted) send(res, 502, `Upstream error: ${err?.message || err}`, { 'x-proxy-error': 'upstream-unreachable' });
+      return;
+    }
     if (text.includes('#EXT-X-')) {
       const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
       const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
@@ -108,7 +145,9 @@ async function proxy(req, res, target) {
 }
 
 function rewriteHls(text, base, proxyBase = '/proxy') {
-  const wrap = (u) => `${proxyBase}?url=${encodeURIComponent(new URL(u, base).href)}`;
+  const wrap = (u) => {
+    try { return `${proxyBase}?url=${encodeURIComponent(new URL(u, base).href)}`; } catch { return u; }
+  };
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (!t) return line;
@@ -118,14 +157,21 @@ function rewriteHls(text, base, proxyBase = '/proxy') {
 }
 
 function serveStatic(req, res, pathname) {
-  const file = path.normalize(path.join(ROOT, decodeURIComponent(pathname === '/' ? '/index.html' : pathname)));
-  if (!file.startsWith(ROOT + path.sep) || path.basename(file).startsWith('.')) return send(res, 403, 'Forbidden');
+  let decoded;
+  try { decoded = decodeURIComponent(pathname === '/' ? '/index.html' : pathname); } catch { return send(res, 400, 'Bad request'); }
+  const file = path.normalize(path.join(ROOT, decoded));
+  if (!file.startsWith(ROOT + path.sep)) return send(res, 403, 'Forbidden');
+  // Reject dotfiles and dot-directories in any path segment (blocks /.git/*, /.github/*, etc.).
+  if (path.relative(ROOT, file).split(path.sep).some((seg) => seg.startsWith('.'))) return send(res, 403, 'Forbidden');
   // Never serve profile storage, keys or certificates.
   if (file.startsWith(path.dirname(DATA_FILE) + path.sep) || /\.(pem|key)$/i.test(file)) return send(res, 403, 'Forbidden');
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'content-length': st.size });
-    fs.createReadStream(file).pipe(res);
+    const stream = fs.createReadStream(file);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
   });
 }
 
@@ -143,8 +189,12 @@ const fileStore = (() => {
   let db = {};
   try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { /* first run */ }
   const save = () => {
+    const now = Date.now();
+    for (const [k, e] of Object.entries(db)) if (e?.exp && e.exp < now) delete db[k];
     fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-    fs.writeFileSync(DATA_FILE, JSON.stringify(db));
+    const tmp = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(db));
+    fs.renameSync(tmp, DATA_FILE);
   };
   const live = (key) => {
     const e = db[key];
@@ -163,17 +213,19 @@ async function api(req, res, pathname) {
   if (req.method === 'POST' || req.method === 'PUT') {
     const chunks = [];
     let size = 0;
-    for await (const c of req) { size += c.length; if (size > 1024 * 1024) return send(res, 413, 'Too large'); chunks.push(c); }
+    for await (const c of req) { size += c.length; if (size > 2.5 * 1024 * 1024) return send(res, 413, 'Too large'); chunks.push(c); }
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = null; }
   }
   // SYNC_URL: keep profiles on another deployment (e.g. the Cloudflare Worker) instead of
   // this machine, so a local copy of the app shares the same profiles as the hosted one.
   if (SYNC_URL) {
-    const up = await fetch(new URL(pathname, SYNC_URL), {
+    const up = await fetch(new URL(req.url, SYNC_URL), {
       method: req.method,
       headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(15000),
     });
+    if (up.status === 204) { res.writeHead(204, CORS); return res.end(); }
     res.writeHead(up.status, { ...CORS, 'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
     return res.end(Buffer.from(await up.arrayBuffer()));
   }
@@ -205,7 +257,7 @@ function handler(req, res) {
     }).catch(() => send(res, 500, 'API error'));
     return;
   }
-  if (pathname === '/proxy') return proxy(req, res, searchParams.get('url'));
+  if (pathname === '/proxy') return proxy(req, res, searchParams.get('url')).catch((err) => { console.error('[proxy]', err?.message || err); send(res, 502, 'Proxy error'); });
   if (pathname.startsWith('/api/')) return api(req, res, pathname).catch(() => send(res, 500, 'API error'));
   xtreamDemo(new URL(req.url, `${tls ? 'https' : 'http'}://${req.headers.host}`)).then((demo) => {
     if (!demo) return serveStatic(req, res, pathname);

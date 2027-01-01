@@ -56,6 +56,10 @@ export class StreamPlayer {
 
   destroy() {
     clearInterval(this.watchdog);
+    this._cleanup?.();
+    this._cleanup = null;
+    this.probeAc?.abort?.();
+    this.probeAc = null;
     this.health.stop();
     if (this.mkvp) { this.mkvp.destroy(); this.mkvp = null; }
     // On AirPlay with Safari's own player, the next channel just takes over the src: emptying the element first can
@@ -214,6 +218,8 @@ export class StreamPlayer {
     if (token !== this.token) return false;
     if (!refused && directRefused) refused = true; // the direct request was refused and the proxy tries found nothing better
     // Look at what each address actually returns (one probe per distinct source).
+    const probeAc = new AbortController();
+    this.probeAc = probeAc;
     const seen = new Set(), probed = [];
     const max = refused ? 1 : 4; // a refusal already tells us the status; one look at what the provider says (its own message, who answered)
     const probes = Math.min(max, new Set(list.map((x) => x.src)).size);
@@ -221,7 +227,8 @@ export class StreamPlayer {
       if (seen.has(src) || seen.size >= max || token !== this.token) continue;
       seen.add(src);
       this.onStatus(`Didn’t play. Checking why (${seen.size} of ${probes})…`, { loading: true, frac: (seen.size - 1) / probes });
-      const pr = await probe(src);
+      const pr = await probe(src, { signal: probeAc.signal });
+      if (token !== this.token) return false;
       this.log(`? ${hint || src} → ${describeProbe(pr)}`);
       probed.push(pr);
     }
@@ -358,6 +365,7 @@ export class StreamPlayer {
   hlsjs(url, token) {
     return new Promise((resolve, reject) => {
       if (!window.Hls || !Hls.isSupported()) return reject(new Error('hls.js unsupported'));
+      const lowRam = /TunerTV|Android|iPhone|iPad/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : '');
       const hls = new Hls({
         enableWorker: true,
         // Buffer generously and sit further behind the live edge: every segment travels
@@ -365,7 +373,7 @@ export class StreamPlayer {
         backBufferLength: 30,
         maxBufferLength: bufferLevel.hls,
         maxMaxBufferLength: Math.max(120, bufferLevel.hls),
-        maxBufferSize: 200e6,
+        maxBufferSize: lowRam ? 60e6 : 150e6,
         liveSyncDurationCount: 5,
         liveMaxLatencyDurationCount: Infinity, // don't skip ahead after a stall
         startFragPrefetch: true,
@@ -404,6 +412,7 @@ export class StreamPlayer {
       let ready = false;
       let bytes = 0;
       let inPlace = []; // times of in-place network recoveries (see ERROR below)
+      let mediaRecoveries = [];
       hls.on(Hls.Events.MANIFEST_LOADED, () => this.progress(token, 'Channel found, loading video'));
       hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
         bytes += data.payload?.byteLength || 0;
@@ -420,7 +429,17 @@ export class StreamPlayer {
         }
         if (!ready) return reject(new Error(`${data.details}${data.response?.code ? ` (HTTP ${data.response.code})` : ''}`));
         if (token !== this.token) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) { hls.recoverMediaError(); return; }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          const now = Date.now();
+          mediaRecoveries = mediaRecoveries.filter((t) => now - t < 60000);
+          if (mediaRecoveries.length < 2) {
+            mediaRecoveries.push(now);
+            hls.recoverMediaError();
+            return;
+          }
+          this.recover(token, `media decode error (${data.details})`);
+          return;
+        }
         // A network error that outlasted the retries above. Pick up again in place first: the buffer and the position
         // stay, so the picture doesn't blank and jump back the way a full reconnect does. Three tries a minute, then
         // the full reconnect.
@@ -486,7 +505,13 @@ export class StreamPlayer {
         const e = v.error;
         reject(new Error(`native playback failed${e ? ` (${['', 'aborted', 'network error', 'decode error', 'format not supported'][e.code] || `code ${e.code}`}${e.message ? `: ${e.message}` : ''})` : ''}`));
       };
-      const cleanup = () => { v.removeEventListener('loadedmetadata', ok); v.removeEventListener('error', bad); clearTimeout(t); };
+      const cleanup = () => {
+        v.removeEventListener('loadedmetadata', ok);
+        v.removeEventListener('error', bad);
+        clearTimeout(t);
+        if (this._cleanup === cleanup) this._cleanup = null;
+      };
+      this._cleanup = cleanup;
       const t = setTimeout(bad, 15000);
       v.addEventListener('loadedmetadata', ok);
       v.addEventListener('error', bad);
@@ -522,7 +547,9 @@ export class StreamPlayer {
         v.removeEventListener('loadedmetadata', ok);
         clearTimeout(t);
         if (poll) { clearInterval(poll); poll = null; }
+        if (this._cleanup === cleanup) this._cleanup = null;
       };
+      this._cleanup = cleanup;
       const done = () => {
         if (settled) return;
         settled = true;

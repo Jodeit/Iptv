@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -109,6 +110,17 @@ class MainActivity : Activity() {
                     "text/html", "utf-8", null
                 )
             }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // Recover from low-memory renderer termination instead of letting Android crash the app.
+                localProxy.closeActive()
+                try {
+                    root.removeView(view)
+                    view.destroy()
+                } catch (_: Exception) {}
+                recreate()
+                return true
+            }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -133,7 +145,12 @@ class MainActivity : Activity() {
             override fun onConsoleMessage(m: ConsoleMessage): Boolean = true
         }
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(BuildConfig.APP_URL)
+        if (savedInstanceState != null) {
+            failed = savedInstanceState.getBoolean("failed", false)
+            web.restoreState(savedInstanceState)
+        } else {
+            web.loadUrl(BuildConfig.APP_URL)
+        }
     }
 
     private fun js(code: String) = web.evaluateJavascript(code, null)
@@ -171,10 +188,19 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("failed", failed)
         web.saveState(outState)
     }
 
     override fun onResume() { super.onResume(); web.onResume() }
     override fun onPause() { web.onPause(); super.onPause() }
-    override fun onDestroy() { localProxy.stop(); web.destroy(); super.onDestroy() }
+    override fun onDestroy() {
+        if (customView != null) {
+            try { web.webChromeClient?.onHideCustomView() } catch (_: Exception) {}
+        }
+        localProxy.stop()
+        try { root.removeView(web) } catch (_: Exception) {}
+        web.destroy()
+        super.onDestroy()
+    }
 }

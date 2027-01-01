@@ -218,6 +218,7 @@ export class Profiles {
     this.doc.updatedAt = Date.now();
     this.saveLocal();
     if (this.active()) {
+      this.dirtySeq = (this.dirtySeq || 0) + 1;
       this.dirty = true;
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.push(), PUSH_DELAY);
@@ -308,42 +309,70 @@ export class Profiles {
     return this.pulling;
   }
 
-  async push() {
-    const p = this.active();
+  async push(targetProfile = null, targetDoc = null) {
+    const p = targetProfile || this.active();
     if (!p) return;
-    clearTimeout(this.timer);
-    if (this.pushing) return this.pushing;
+    if (!targetProfile) clearTimeout(this.timer);
+    // Snapshot the profile & doc before any await so switching profiles mid-upload
+    // cannot encrypt the new profile's data into the old profile's server slot.
+    const isSameActive = () => this.active()?.id === p.id;
+    const snap = targetDoc ? structuredClone(targetDoc) : structuredClone(this.doc);
+    const snapSeq = this.dirtySeq || 0;
+    if (this.pushing) {
+      if (targetProfile) {
+        const prev = this.pushing;
+        await prev.catch(() => {});
+        return this.push(p, snap);
+      }
+      return this.pushing;
+    }
     this.pushing = (async () => {
       const started = performance.now();
       let attempts = 0, bytes = 0;
+      let cur = { ...p };
+      let workingDoc = snap;
       try {
-        this.setStatus('syncing', 'Uploading your changes…');
+        if (isSameActive()) this.setStatus('syncing', 'Uploading your changes…');
         const { id, key } = await this.keysFor(p);
         for (let attempt = 0; attempt < 3; attempt++) {
           attempts = attempt + 1;
-          this.dirty = false;
-          const cur = this.active();
-          const sent = await encrypt(key, this.doc);
+          if (isSameActive()) this.dirty = false;
+          const sent = await encrypt(key, workingDoc);
           bytes = sent.length;
           const r = await this.api(`profile/${id}`, { method: 'PUT', body: { version: cur.version, data: sent } });
           if (r.ok) {
-            this.saveMeta({ ...cur, version: r.data.version, rev: fingerprint(sent) });
-            if (!this.dirty) this.setStatus('synced', 'Synced');
+            cur = { ...cur, version: r.data.version, rev: fingerprint(sent) };
+            this.saveMeta(cur);
+            if (isSameActive() && (this.dirtySeq || 0) === snapSeq && !this.dirty) this.setStatus('synced', 'Synced');
             this.logSync('Profile push', { result: 'saved', durationMs: Math.round(performance.now() - started), attempts, bytes });
             return;
           }
           if (r.status !== 409) throw new Error(r.data?.error || `HTTP ${r.status}`);
-          // Another device saved first: merge its changes into ours, then try again.
+          // Another device saved first: merge its changes into our snapshot, then try again.
           const remote = await decrypt(key, r.data.data);
-          this.adopt(cur, r.data.version, mergeDocs(this.doc, remote), remote, fingerprint(r.data.data));
+          workingDoc = mergeDocs(isSameActive() ? this.doc : workingDoc, remote);
+          cur = { ...cur, version: r.data.version, rev: fingerprint(r.data.data), name: workingDoc.name || cur.name };
+          if (isSameActive()) {
+            this.adopt(cur, r.data.version, workingDoc, remote, cur.rev);
+          } else {
+            this.saveMeta(cur);
+            write(this.docKey(p.id), workingDoc);
+          }
         }
         throw new Error('kept conflicting with another device');
       } catch (err) {
-        this.dirty = true;
-        this.setStatus('offline', navigator.onLine ? `Sync failed: ${err.message}` : 'Offline, changes are saved on this device');
+        if (isSameActive()) {
+          this.dirty = true;
+          this.setStatus('offline', navigator.onLine ? `Sync failed: ${err.message}` : 'Offline, changes are saved on this device');
+        }
         this.logSync('Profile push', { result: 'failed', durationMs: Math.round(performance.now() - started), attempts, bytes, errorType: err?.name || 'Error' });
       } finally {
         this.pushing = null;
+        if (isSameActive() && (this.dirtySeq || 0) !== snapSeq) {
+          this.dirty = true;
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => this.push(), PUSH_DELAY);
+        }
       }
     })();
     return this.pushing;
@@ -489,10 +518,13 @@ export class Profiles {
   // id = null switches to "this device only".
   switchTo(id) {
     clearTimeout(this.timer);
-    if (this.dirty) this.push();
+    const oldP = this.dirty ? this.active() : null;
+    const oldDoc = oldP ? structuredClone(this.doc) : null;
     write('activeProfile', id);
     this.doc = read(this.docKey(id), null) || emptyDoc();
     this.dirty = false;
+    this.dirtySeq = (this.dirtySeq || 0) + 1;
+    if (oldP) this.push(oldP, oldDoc);
     this.setStatus(id ? 'syncing' : 'local', id ? 'Syncing…' : '');
     this.onDoc?.(this.doc, 'switch');
     if (id) this.pull();
