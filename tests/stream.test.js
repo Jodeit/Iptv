@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { StreamPlayer, reorderReconnectSources, computeFrameStats } from '../js/stream.js';
+import { StreamPlayer, reorderReconnectSources, computeFrameStats, tuningOverlayState } from '../js/stream.js';
 
 function playerForRecovery(live) {
   const player = Object.create(StreamPlayer.prototype);
@@ -136,4 +136,53 @@ test('computeFrameStats calculates fps and dropped frame percentages safely', ()
   const shortWin = computeFrameStats({ total: 100, dropped: 0, at: 1000 }, { total: 112, dropped: 0, at: 1200 });
   assert.equal(shortWin.fps, null);
   assert.equal(shortWin.recentTotal, 12);
+});
+
+test('tuningOverlayState resets per stall and points to provider or network instead of another channel', () => {
+  const base = { channelId: 'ch1', channelName: 'TNT HD', canShow: true };
+
+  // Initial tune: shows immediately, no detail under 8s, slow note at >= 8s without channel-switch hint
+  let r = tuningOverlayState(null, { ...base, hasPicture: false, now: 1000 });
+  assert.equal(r.show, true);
+  assert.equal(r.title, 'Tuning to TNT HD…');
+  assert.equal(r.detail, '');
+
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 9000 });
+  assert.equal(r.show, true);
+  assert.equal(r.detail, 'Still connecting · 8 s · provider or network may be slow');
+  assert.equal(/pick another channel/i.test(r.detail), false);
+
+  // Picture arrives: timer clears and hadPicture latches
+  r = tuningOverlayState(r.state, { ...base, hasPicture: true, now: 10000 });
+  assert.equal(r.show, false);
+  assert.equal(r.state.hadPicture, true);
+  assert.equal(r.state.waitStartedAt, 0);
+
+  // Stall 115s later: fresh per-stall timer, hidden <1s, Buffering at 1-4s, detail at >=5s
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 116000 });
+  assert.equal(r.show, false);
+
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 117500 });
+  assert.equal(r.show, true);
+  assert.equal(r.title, 'Buffering TNT HD…');
+  assert.equal(r.detail, '');
+
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 121000 });
+  assert.equal(r.show, true);
+  assert.equal(r.title, 'Buffering TNT HD…');
+  assert.equal(r.detail, 'Waiting on provider or network · 5 s');
+
+  // Resume and stall again: timer resets back to 0s (not cumulative)
+  r = tuningOverlayState(r.state, { ...base, hasPicture: true, now: 122000 });
+  assert.equal(r.show, false);
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 130000 });
+  assert.equal(r.show, false);
+  r = tuningOverlayState(r.state, { ...base, hasPicture: false, now: 135000 });
+  assert.equal(r.detail, 'Waiting on provider or network · 5 s');
+
+  // Switching channels resets hadPicture
+  r = tuningOverlayState(r.state, { channelId: 'ch2', channelName: 'TBS HD', hasPicture: false, canShow: true, now: 140000 });
+  assert.equal(r.state.hadPicture, false);
+  assert.equal(r.show, true);
+  assert.equal(r.title, 'Tuning to TBS HD…');
 });

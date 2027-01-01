@@ -17,9 +17,9 @@ export const setAirPlay = (on) => { airPlay = !!on; };
 // Seconds to keep buffered ahead: a bigger cushion rides out slow providers and proxies.
 // preroll = seconds to build up before a movie file starts playing.
 const BUFFER_LEVELS = {
-  normal: { ahead: 45, hls: 60, preroll: 0, tsStash: 1024 * 1024, tsPreroll: 1.5 },
-  large: { ahead: 150, hls: 180, preroll: 20, tsStash: 2 * 1024 * 1024, tsPreroll: 3.0 },
-  max: { ahead: 400, hls: 400, preroll: 45, tsStash: 4 * 1024 * 1024, tsPreroll: 5.0 },
+  normal: { ahead: 45, hls: 60, preroll: 0, tsStash: 1024 * 1024, tsPreroll: 3.0 },
+  large: { ahead: 150, hls: 180, preroll: 20, tsStash: 2 * 1024 * 1024, tsPreroll: 4.5 },
+  max: { ahead: 400, hls: 400, preroll: 45, tsStash: 4 * 1024 * 1024, tsPreroll: 6.0 },
 };
 let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
@@ -564,7 +564,7 @@ export class StreamPlayer {
         clearTimeout(t);
         v.removeEventListener('loadedmetadata', ok);
         const target = bufferLevel.tsPreroll || 0;
-        const maxWait = Math.min(6000, target * 2000);
+        const maxWait = Math.min(9000, target * 2500);
         if (!target || this.bufferedAhead() >= target) { done(); return; }
         const waitStart = Date.now();
         poll = setInterval(() => {
@@ -641,6 +641,40 @@ function rememberStreamPref(url, shape) {
 }
 
 const ENGINE_NAMES = { hlsjs: 'HLS', mpegts: 'MPEG-TS', native: 'built-in player', mkv: 'MKV remux' };
+
+export function tuningOverlayState(prev, { channelId = null, channelName = '', hasPicture = false, canShow = false, now = Date.now() } = {}) {
+  let state = prev ? { ...prev } : { channelId: null, hadPicture: false, waitStartedAt: 0 };
+  if (channelId !== state.channelId) {
+    state = { channelId, hadPicture: false, waitStartedAt: 0 };
+  }
+  if (hasPicture) {
+    return { state: { ...state, hadPicture: true, waitStartedAt: 0 }, show: false, title: '', detail: '' };
+  }
+  if (!channelId || !canShow) {
+    return { state: { ...state, waitStartedAt: 0 }, show: false, title: '', detail: '' };
+  }
+  const waitStartedAt = state.waitStartedAt || now;
+  const nextState = { ...state, waitStartedAt };
+  const elapsedMs = Math.max(0, now - waitStartedAt);
+  const secs = Math.floor(elapsedMs / 1000);
+  if (!nextState.hadPicture) {
+    return {
+      state: nextState,
+      show: true,
+      title: `Tuning to ${channelName}…`,
+      detail: secs >= 8 ? `Still connecting · ${secs} s · provider or network may be slow` : '',
+    };
+  }
+  if (elapsedMs < 1000) {
+    return { state: nextState, show: false, title: '', detail: '' };
+  }
+  return {
+    state: nextState,
+    show: true,
+    title: `Buffering ${channelName}…`,
+    detail: secs >= 5 ? `Waiting on provider or network · ${secs} s` : '',
+  };
+}
 
 export function computeFrameStats(prev, curr) {
   const total = Math.max(0, Number(curr?.total) || 0);

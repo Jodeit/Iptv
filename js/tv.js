@@ -17,6 +17,7 @@ import { kindOf } from './filter.js';
 import { genreOf, GENRES } from './genre.js';
 import * as sports from './sports.js';
 import { qualityOf } from './normalize.js';
+import { tuningOverlayState } from './stream.js';
 import { VERSION } from './version.js';
 import { logEvent, trace } from './telemetry.js';
 import { createSearchIndex, normalizeSearchText } from './search.js';
@@ -616,8 +617,9 @@ function initTV() {
   const tuning = el('div', 'tv-tuning hidden');
   tuning.innerHTML = '<i class="tv-spin"></i><b></b><small></small>';
   document.body.append(tuning);
-  let tuneFor = null, tuneAt = 0, waitingFor = '';
+  let tuneState = null, waitingFor = '';
   setInterval(() => {
+    if (document.hidden) return;
     const c = O()?.state.current;
     if (!c && waitingFor && screen() === 'player') {
       ready();
@@ -626,15 +628,20 @@ function initTV() {
       tuning.classList.remove('hidden');
       return;
     }
-    const show = !!c && !html.classList.contains('tv-picture') && !casting() && (screen() === 'player' || html.classList.contains('tv-booting'));
-    if (c !== tuneFor) { tuneFor = c; tuneAt = Date.now(); }
-    if (show) {
+    const res = tuningOverlayState(tuneState, {
+      channelId: c ? (c.id ?? c.url ?? c.name) : null,
+      channelName: c ? (c.clean || cleanName(c.name)) : '',
+      hasPicture: html.classList.contains('tv-picture'),
+      canShow: !casting() && (screen() === 'player' || html.classList.contains('tv-booting')),
+      now: Date.now(),
+    });
+    tuneState = res.state;
+    if (res.show) {
       ready();
-      const secs = Math.round((Date.now() - tuneAt) / 1000);
-      tuning.querySelector('b').textContent = `Tuning to ${c.clean || cleanName(c.name)}…`;
-      tuning.querySelector('small').textContent = secs >= 8 ? `Still connecting · ${secs} s${WEB ? '' : ' · ▼ to pick another channel'}` : '';
+      tuning.querySelector('b').textContent = res.title;
+      tuning.querySelector('small').textContent = res.detail;
     }
-    tuning.classList.toggle('hidden', !show);
+    tuning.classList.toggle('hidden', !res.show);
   }, 250);
 
   // A different channel started: say what it is.
