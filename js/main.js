@@ -2979,6 +2979,7 @@ window.o3xr = {
       engine: player.lastEngine || '', via: player.lastVia || '',
       proxyKind: proxy.kind || '',
       metrics: player.metrics(),
+      mediaInfo: player.mediaInfo || null,
       diagnosis: player.lastDiagnosis || null,
       w: video.videoWidth, h: video.videoHeight,
       audioBytes: video.webkitAudioDecodedByteCount, videoBytes: video.webkitVideoDecodedByteCount,
@@ -2996,10 +2997,26 @@ window.o3xr = {
       else await player.switchEngine('native', at).catch(() => {});
       return !!ok;
     },
-    // Reads the first bytes of the stream and says what is in it (container, video and audio codecs)
+    // Reads the first bytes of the stream and says what is in it (container, video and audio codecs).
+    // For active live streams, reuse the playing engine's metadata so 1-connection panels aren't hit twice.
     probeStream: async () => {
       const ch = state.current;
-      const src = ch && streamCandidates(ch)[0]?.src;
+      if (!ch) return { error: 'No stream address' };
+      if (kindOf(ch) === 'live' && player.lastEngine && video.readyState >= 2 && !video.error) {
+        const mi = player.mediaInfo;
+        const streams = [
+          mi?.videoCodec && `${mi.videoCodec} video`,
+          mi?.audioCodec && `${mi.audioCodec} audio`,
+          mi?.fps > 0 && `${Math.round(mi.fps * 10) / 10} fps source`,
+        ].filter(Boolean);
+        return {
+          text: '', status: 200, error: '',
+          container: mi?.container || (player.lastEngine === 'hlsjs' ? 'HLS' : 'MPEG-TS'),
+          streams: streams.length ? streams : ['live stream'],
+          problems: [],
+        };
+      }
+      const src = streamCandidates(ch)[0]?.src;
       if (!src) return { error: 'No stream address' };
       const p = await probe(src);
       const clean = (t) => String(t || '').replace(/\?[^\s·]*/g, '?…'); // no login tokens on screen

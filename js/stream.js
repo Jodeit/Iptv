@@ -17,9 +17,9 @@ export const setAirPlay = (on) => { airPlay = !!on; };
 // Seconds to keep buffered ahead: a bigger cushion rides out slow providers and proxies.
 // preroll = seconds to build up before a movie file starts playing.
 const BUFFER_LEVELS = {
-  normal: { ahead: 45, hls: 60, preroll: 0, tsPreroll: 3.5 },
-  large: { ahead: 150, hls: 180, preroll: 20, tsPreroll: 5.5 },
-  max: { ahead: 400, hls: 400, preroll: 45, tsPreroll: 8.0 },
+  normal: { ahead: 45, hls: 60, preroll: 0, tsPreroll: 2.5 },
+  large: { ahead: 150, hls: 180, preroll: 20, tsPreroll: 4.5 },
+  max: { ahead: 400, hls: 400, preroll: 45, tsPreroll: 7.0 },
 };
 let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
@@ -63,7 +63,7 @@ export class StreamPlayer {
 
   holdLiveBuffer(token) {
     if (this._rebuffering) return;
-    const target = Math.min(3.5, bufferLevel.tsPreroll || 3.5);
+    const target = Math.min(2.5, bufferLevel.tsPreroll || 2.5);
     this._rebuffering = true;
     this._lastRebufferAt = Date.now();
     const v = this.video;
@@ -71,7 +71,7 @@ export class StreamPlayer {
     const started = Date.now();
     this._rebufferTimer = setInterval(() => {
       if (token !== this.token || !this._rebuffering) { this.cancelRebuffer(); return; }
-      if (this.bufferedAhead() >= target || Date.now() - started >= 4500) {
+      if (this.bufferedAhead() >= target || Date.now() - started >= 3500) {
         this.cancelRebuffer();
         if (token === this.token) v.play?.()?.catch?.(() => {});
       }
@@ -85,6 +85,7 @@ export class StreamPlayer {
     this._rebufferCleanup = null;
     this._cleanup?.();
     this._cleanup = null;
+    this.mediaInfo = null;
     this.probeAc?.abort?.();
     this.probeAc = null;
     this.health.stop();
@@ -449,7 +450,19 @@ export class StreamPlayer {
         if (st?.loading) this.health.fragment(st.loaded || st.total || 0, st.loading.end - st.loading.start, data.frag.duration);
         if (this.video.paused) this.progress(token, 'Buffering', mb(bytes), this.bufferedAhead() / 3);
       });
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { ready = true; resolve(); });
+      const captureHlsInfo = () => {
+        const lvl = hls.levels?.[hls.currentLevel >= 0 ? hls.currentLevel : 0];
+        this.mediaInfo = {
+          container: 'HLS',
+          videoCodec: lvl?.videoCodec || '',
+          audioCodec: lvl?.audioCodec || '',
+          fps: Number(lvl?.frameRate) || 0,
+          width: lvl?.width || 0,
+          height: lvl?.height || 0,
+        };
+      };
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { captureHlsInfo(); ready = true; resolve(); });
+      hls.on(Hls.Events.LEVEL_SWITCHED, captureHlsInfo);
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (!data.fatal) {
           if (ready && token === this.token) this.health.note(`hls.js: ${data.details}${data.response?.code ? ` (HTTP ${data.response.code})` : ''}`);
@@ -570,13 +583,24 @@ export class StreamPlayer {
       const onWaitingRebuffer = () => {
         if (token === this.token && this.live && this.lastEngine === 'mpegts'
           && !this._rebuffering && !v.paused && this.bufferedAhead() < 0.6
-          && Date.now() - (this._lastRebufferAt || 0) >= 5000) {
+          && Date.now() - (this._lastRebufferAt || 0) >= 8000) {
           this.holdLiveBuffer(token);
         }
       };
       this._rebufferCleanup?.();
       v.addEventListener('waiting', onWaitingRebuffer);
       this._rebufferCleanup = () => v.removeEventListener('waiting', onWaitingRebuffer);
+      p.on(mpegts.Events.MEDIA_INFO, (info) => {
+        if (token !== this.token || !info) return;
+        this.mediaInfo = {
+          container: 'MPEG-TS',
+          videoCodec: info.videoCodec || '',
+          audioCodec: info.audioCodec || '',
+          fps: Number(info.fps) || 0,
+          width: info.width || 0,
+          height: info.height || 0,
+        };
+      });
       p.on(mpegts.Events.STATISTICS_INFO, (s) => {
         if (s.speed) this.health.speed(s.speed * 1024);
         if (v.paused && s.speed) this.progress(token, 'Receiving', `${Math.round(s.speed)} KB/s`, this.bufferedAhead() / 3);

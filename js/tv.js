@@ -355,9 +355,11 @@ function initTV() {
   setInterval(() => { if (view === 'now' && isOpen.home()) for (const x of nowData) if (x.genre === 'Sports') sports.want(sports.leagueOf(x.p)); }, 60000);
   const nowCounts = () => { const m = new Map(); for (const x of nowData) m.set(x.genre, (m.get(x.genre) || 0) + 1); return m; };
   // One big request for the whole lineup when the provider offers it, else a slow background crawl.
+  const syncGuidePause = () => T()?.guide?.setBackgroundPaused?.(!isOpen.home());
   function ensureGuide() {
     const g = T().guide;
     if (!g.available()) return;
+    syncGuidePause();
     if (g.source?.xtream) g.loadBulk(liveAll());
     else if (liveAll()[0]) g.nowNext(liveAll()[0]); // XMLTV playlists: starts the file download
   }
@@ -443,6 +445,7 @@ function initTV() {
       return;
     }
     closeHome();
+    syncGuidePause();
     if (!same) T().play(real);
   }
   // A film or episode started from its page or the controls: back to the guide, since the picture is on the TV.
@@ -2380,6 +2383,7 @@ function initTV() {
   }
   function openHome(opts = {}) {
     if (screen() === 'setup') return;
+    T()?.guide?.setBackgroundPaused?.(false);
     menuViaBack = false;
     closeZap();
     hideOsd();
@@ -2420,7 +2424,7 @@ function initTV() {
       row?.scrollIntoView({ block: 'center' });
     });
   }
-  function closeHome() { ageRun++; menuViaBack = false; closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode();
+  function closeHome() { ageRun++; menuViaBack = false; closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode(); syncGuidePause();
     if (savedNav) { ({ tab, view, group, genre } = savedNav); savedNav = null; } document.activeElement?.blur?.(); }
   // A playlist can finish loading (or change after a sync) while Home is already open: rebuild instead of
   // leaving the old list on screen.

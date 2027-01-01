@@ -26,6 +26,9 @@ export class Guide {
     this.gen = (this.gen || 0) + 1;
     this.ac?.abort?.();
     this.ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    clearTimeout(this.bgTimer);
+    this.bgTimer = 0;
+    this.bgPaused = false;
     this.source = null;
     this.byChannel = new Map(); // channel.id → { at, programmes }
     this.queue = [];
@@ -37,6 +40,16 @@ export class Guide {
     this.bgQueue = []; // slow crawl over every channel when there is no bulk guide
     this.bgTotal = 0;
     this.bgDone = 0;
+  }
+
+  setBackgroundPaused(paused) {
+    this.bgPaused = !!paused;
+    if (this.bgPaused) {
+      clearTimeout(this.bgTimer);
+      this.bgTimer = 0;
+    } else {
+      this.pump();
+    }
   }
 
   // xtream: { server, username, password } or null; tvgUrl: XMLTV URL or null.
@@ -110,20 +123,40 @@ export class Guide {
   pump() {
     this.trimQueue();
     const gen = this.gen;
-    // Urgent (on screen) first; the background crawl only uses what is left over.
-    while (this.active < PARALLEL && (this.queue.length || this.bgQueue.length)) {
-      const bg = !this.queue.length;
-      const job = bg ? this.bgQueue.shift() : this.queue.pop();
-      if (bg && (this.inFlight.has(job.id) || this.byChannel.has(job.id))) { this.bgDone++; continue; }
+    // Urgent (on screen) first, up to PARALLEL.
+    while (this.active < PARALLEL && this.queue.length) {
+      const job = this.queue.pop();
       this.active++;
       this.inFlight.add(job.id);
       this.loadShort(job, gen).finally(() => {
         if (gen !== this.gen) return;
         this.active = Math.max(0, this.active - 1);
         this.inFlight.delete(job.id);
-        if (bg) this.bgDone++;
         this.pump();
       });
+    }
+    // Background crawl runs at most 1 request at a time, spaced out, and pauses during fullscreen playback.
+    if (this.bgPaused || this.bgTimer || this.active > 0 || this.queue.length || !this.bgQueue.length) return;
+    while (this.bgQueue.length) {
+      const job = this.bgQueue.shift();
+      if (this.inFlight.has(job.id) || this.byChannel.has(job.id)) { this.bgDone++; continue; }
+      this.active++;
+      this.inFlight.add(job.id);
+      this.loadShort(job, gen).finally(() => {
+        if (gen !== this.gen) return;
+        this.active = Math.max(0, this.active - 1);
+        this.inFlight.delete(job.id);
+        this.bgDone++;
+        if (this.queue.length) {
+          this.pump();
+        } else if (!this.bgPaused && this.bgQueue.length) {
+          this.bgTimer = setTimeout(() => {
+            this.bgTimer = 0;
+            if (gen === this.gen) this.pump();
+          }, 250);
+        }
+      });
+      break;
     }
   }
 
@@ -138,9 +171,9 @@ export class Guide {
     this.loadXmltv(`${server}/xmltv.php?${new URLSearchParams({ username, password })}`).then(() => {
       if (gen !== this.gen) return;
       this.bulkState = this.xmltvState === 'ready' && this.xmltv?.size ? 'ready' : 'failed';
-      // Channels the lineup file does not cover (no guide id, or an id it lacks) fall back to one request each.
-      const missing = this.bulkState === 'failed' ? channels : channels.filter((c) => !(c.tvgId && this.xmltv.get(c.tvgId)?.length));
-      this.crawl(missing.slice(0, 2500));
+      // When xmltv.php succeeds, avoid hammering the server with thousands of per-channel requests;
+      // channels scrolled into view still load on demand. Only crawl a small slice if xmltv.php fails.
+      if (this.bulkState === 'failed') this.crawl(channels.slice(0, 200));
       this.onUpdate?.(null);
     });
   }
@@ -167,7 +200,7 @@ export class Guide {
   // { state, done, total } for a progress line.
   progress() {
     if (this.bulkState === 'loading' || this.xmltvState === 'loading') return { state: 'loading', done: 0, total: 0 };
-    if (this.bgTotal && this.bgDone < this.bgTotal) return { state: 'crawling', done: this.bgDone, total: this.bgTotal };
+    if (!this.bgPaused && this.bgTotal && this.bgDone < this.bgTotal) return { state: 'crawling', done: this.bgDone, total: this.bgTotal };
     return { state: 'ready', done: 0, total: 0 };
   }
 
