@@ -46,7 +46,7 @@ class LocalProxyServer {
         const val MAX_UA_CACHE = 200
         const val MAX_REDIRECTS = 6
         const val CONNECT_TIMEOUT_MS = 15_000
-        const val READ_TIMEOUT_MS = 120_000
+        const val READ_TIMEOUT_MS = 25_000
         const val COPY_BUFFER_BYTES = 32 * 1024
     }
 
@@ -535,6 +535,7 @@ class LocalProxyServer {
                 requestMethod = method
                 setRequestProperty("Accept", "*/*")
                 setRequestProperty("User-Agent", ua)
+                setRequestProperty("Connection", "close")
                 if (!rangeHeader.isNullOrEmpty()) setRequestProperty("Range", rangeHeader)
             }
             try {

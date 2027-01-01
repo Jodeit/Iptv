@@ -2,6 +2,7 @@ package app.tuner.tv
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -38,6 +39,13 @@ class MainActivity : Activity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var failed = false
+
+    private fun closeProxyAsync() {
+        Thread({ localProxy.closeActive() }, "tuner-proxy-close").apply {
+            isDaemon = true
+            start()
+        }
+    }
 
     inner class LocalProxyBridge {
         @JavascriptInterface
@@ -96,6 +104,12 @@ class MainActivity : Activity() {
                 return super.shouldInterceptRequest(view, request)
             }
 
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                // Close any old upstream stream sockets on reload/update so 1-connection panels release immediately.
+                closeProxyAsync()
+                super.onPageStarted(view, url, favicon)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 if (!failed) view.requestFocus()
             }
@@ -113,7 +127,7 @@ class MainActivity : Activity() {
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 // Recover from low-memory renderer termination instead of letting Android crash the app.
-                localProxy.closeActive()
+                closeProxyAsync()
                 try {
                     root.removeView(view)
                     view.destroy()

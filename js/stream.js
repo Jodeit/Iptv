@@ -157,7 +157,7 @@ export class StreamPlayer {
     const refusedFormats = new Set();
     if (!plans.length) this.report.push(`✗ unsupported format: this browser can’t play ${list[0]?.hint?.split('?')[0].split('.').pop().toUpperCase() || 'this'} files`);
     const deadSources = new Set();
-    const retried = new Set();
+    let retried401 = false;
     let touched = reconnect || !!this.lastPlayedAt; // an earlier try, or the stream just replaced, may still hold the provider's connection
     for (const [i, plan] of plans.entries()) {
       const { source, engine } = plan;
@@ -217,11 +217,11 @@ export class StreamPlayer {
         // every extra try counts against the account.
         // A direct request can be refused just for coming from a browser (its Origin header or
         // user agent), so skip the other direct tries but still give the proxy its turn.
-        // Accounts with one connection answer 401 while the previous try's connection is still open on their side:
-        // once, give it a moment and ask again before calling it a refusal
-        if (/HTTP 401\b/.test(err.message) && touched && !retried.has(plan)) {
-          retried.add(plan);
-          this.log('… 401 right after another request: the provider may still count that one, asking again in 2.5 s');
+        // Accounts with one connection answer 401 while a previous try or reloaded page's connection is still closing:
+        // once, give it a moment and ask again before calling it a refusal.
+        if (/HTTP 401\b/.test(err.message) && !retried401) {
+          retried401 = true;
+          this.log('… 401: the provider may still be closing the previous connection, asking again in 2.5 s');
           await new Promise((r) => setTimeout(r, 2500));
           if (token !== this.token) return false;
           plans.splice(i + 1, 0, plan);
