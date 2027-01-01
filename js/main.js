@@ -1,6 +1,6 @@
 import { preferFlat, device } from './device.js';
 import { FlatStage } from './flat-stage.js';
-import { StreamPlayer, setHlsPreference, setBufferLevel, setAirPlay } from './stream.js';
+import { StreamPlayer, setHlsPreference, setBufferLevel, setAirPlay, setMpegtsWorker } from './stream.js';
 import { probe, describeProbe } from './diagnose.js';
 import { audit, classifyPlayback, classifyPlaylistLoad, classifyProblemLine, FAULT_LABELS } from './audit.js';
 import { logEvent, trace } from './telemetry.js';
@@ -1029,21 +1029,47 @@ const proxy = { available: false, kind: '', base: 'proxy', blockedHosts: new Set
 
 // A configured proxy URL wins; otherwise use the Android TV app's built-in proxy if present,
 // or look for server.js / Worker on this origin.
+function localTvProxyBase() {
+  const fromBridge = (window.TunerLocalProxy?.baseUrl?.() || '').trim().replace(/\/+$/, '');
+  if (fromBridge) return fromBridge;
+  const port = navigator.userAgent.match(/\bTunerProxy\/(\d+)\b/)?.[1];
+  return port ? `http://127.0.0.1:${port}` : '';
+}
+
 function proxyBase() {
   const u = (settings.proxyUrl || '').trim().replace(/\/+$/, '');
   if (u) return /\/proxy$/.test(u) ? u : `${u}/proxy`;
-  const local = (window.TunerLocalProxy?.baseUrl?.() || '').trim().replace(/\/+$/, '');
+  const local = localTvProxyBase();
   if (local) return `${local}/proxy`;
   return 'proxy';
 }
 
 async function detectProxy() {
   proxy.base = proxyBase();
+  const probeHealth = async (base) => {
+    const r = await fetch(`${base}/health`, { cache: 'no-store' });
+    const ok = r.ok && (await r.text()) === 'ok';
+    return { ok, kind: ok ? (r.headers.get('x-proxy-kind') || '') : '' };
+  };
   try {
-    const r = await fetch(`${proxy.base}/health`, { cache: 'no-store' });
-    proxy.available = r.ok && (await r.text()) === 'ok';
-    proxy.kind = proxy.available ? (r.headers.get('x-proxy-kind') || '') : '';
+    const res = await probeHealth(proxy.base);
+    proxy.available = res.ok;
+    proxy.kind = res.kind;
   } catch { proxy.available = false; proxy.kind = ''; }
+  // If loopback 127.0.0.1 was blocked (e.g. Chrome Local Network Access), fall back to same-origin
+  // /proxy where Android TV WebViewClient.shouldInterceptRequest handles it on the home IP.
+  if (!proxy.available && !settings.proxyUrl && proxy.base !== 'proxy') {
+    try {
+      const res = await probeHealth('proxy');
+      if (res.ok) {
+        proxy.base = 'proxy';
+        proxy.available = true;
+        proxy.kind = res.kind;
+      }
+    } catch { /* stay unavailable */ }
+  }
+  setMpegtsWorker(proxy.kind !== 'android-tv-intercept');
+  logEvent('proxy', proxy.available ? `${proxy.kind || 'unknown'} (${proxy.base})` : `unavailable (${proxy.base})`);
   renderProxyStatus();
 }
 
@@ -1101,7 +1127,7 @@ function renderProxyStatus() {
   if (!el) return;
   const remote = !!settings.proxyUrl;
   el.textContent = proxy.available
-    ? !remote && proxy.kind === 'android-tv'
+    ? !remote && proxy.kind.startsWith('android-tv')
       ? 'Proxy online (built into this TV app): streams connect directly from your home network.'
       : `Proxy online${remote ? ` at ${new URL(proxy.base, location.href).host}` : ''}: sources that block browsers get routed through it.`
     : remote

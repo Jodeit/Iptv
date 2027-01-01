@@ -38,9 +38,9 @@ class MainActivity : Activity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var failed = false
 
-    private class LocalProxyBridge(private val proxy: LocalProxyServer) {
+    inner class LocalProxyBridge {
         @JavascriptInterface
-        fun baseUrl(): String = proxy.baseUrl
+        fun baseUrl(): String = localProxy.baseUrl
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -65,10 +65,11 @@ class MainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW // plain-http streams
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString TunerTV"
+            val proxyTag = if (localProxy.localPort > 0) " TunerProxy/${localProxy.localPort}" else ""
+            userAgentString = "$userAgentString TunerTV$proxyTag"
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
-        web.addJavascriptInterface(LocalProxyBridge(localProxy), "TunerLocalProxy")
+        web.addJavascriptInterface(LocalProxyBridge(), "TunerLocalProxy")
 
         val appHost = Uri.parse(BuildConfig.APP_URL).host
         web.webViewClient = object : WebViewClient() {
@@ -81,6 +82,9 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url
                 val path = u.path ?: ""
+                if (u.host == appHost && (path == "/proxy" || path == "/proxy/health")) {
+                    return localProxy.intercept(u, request.method ?: "GET", request.requestHeaders ?: emptyMap())
+                }
                 if (request.method == "GET" && u.host == appHost && path.startsWith("/decoder/")) {
                     try {
                         val mime = if (path.endsWith(".js")) "text/javascript" else "application/octet-stream"

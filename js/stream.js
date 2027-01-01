@@ -23,6 +23,8 @@ const BUFFER_LEVELS = {
 };
 let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
+let mpegtsWorker = true;
+export const setMpegtsWorker = (on) => { mpegtsWorker = !!on; };
 
 export class StreamPlayer {
   constructor(video, { onStatus = () => {}, onError = () => {}, onWarn = () => {}, onNote = () => {}, onProblem = () => {}, onLog = () => {}, onSlow = () => {}, onStall = () => {} } = {}) {
@@ -497,7 +499,7 @@ export class StreamPlayer {
       if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) return reject(new Error('mpegts.js unsupported'));
       const type = /\.flv(\?|$)/i.test(url) ? 'flv' : 'mpegts';
       const p = mpegts.createPlayer({ type, isLive: true, url }, {
-        enableWorker: true,
+        enableWorker: mpegtsWorker,
         // Buffer before starting and don't keep jumping to the live edge: smoother on slow links.
         enableStashBuffer: true,
         stashInitialSize: bufferLevel.tsStash,

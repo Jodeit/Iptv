@@ -11,8 +11,8 @@ android {
         applicationId = "app.tuner.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 2
+        versionName = "0.3.0"
         val url = (project.findProperty("appUrl") as String).trimEnd('/') + "/"
         buildConfigField("String", "APP_URL", "\"$url\"")
     }

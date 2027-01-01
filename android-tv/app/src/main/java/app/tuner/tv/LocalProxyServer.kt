@@ -1,9 +1,12 @@
 package app.tuner.tv
 
 import android.net.Uri
+import android.webkit.WebResourceResponse
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -51,6 +54,9 @@ class LocalProxyServer {
     @Volatile
     private var port: Int = 0
 
+    val localPort: Int
+        get() = port
+
     val baseUrl: String
         get() = if (port > 0) "http://127.0.0.1:$port" else ""
 
@@ -86,6 +92,160 @@ class LocalProxyServer {
         executor?.shutdownNow()
         executor = null
         acceptThread = null
+    }
+
+    /**
+     * Handles /proxy and /proxy/health requests intercepted by WebViewClient.shouldInterceptRequest
+     * on the app's own HTTPS origin (used when Chrome blocks fetches to http://127.0.0.1:<port>).
+     */
+    fun intercept(uri: Uri, method: String, requestHeaders: Map<String, String>): WebResourceResponse {
+        val kind = "android-tv-intercept"
+        fun resp(
+            status: Int,
+            msg: String,
+            mime: String,
+            encoding: String?,
+            extra: Map<String, String>,
+            stream: InputStream,
+        ): WebResourceResponse {
+            val headers = corsHeaders(kind)
+            for ((k, v) in extra) headers[k] = v
+            return WebResourceResponse(mime, encoding, status, msg, headers, stream)
+        }
+        fun textResp(status: Int, msg: String, body: String, extra: Map<String, String> = emptyMap()): WebResourceResponse {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val headers = LinkedHashMap<String, String>(extra)
+            headers["Content-Type"] = "text/plain; charset=utf-8"
+            headers["Content-Length"] = bytes.size.toString()
+            return resp(status, msg, "text/plain", "utf-8", headers, ByteArrayInputStream(bytes))
+        }
+
+        if (method.equals("OPTIONS", ignoreCase = true)) {
+            return resp(204, "No Content", "text/plain", "utf-8", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        val path = uri.path ?: "/"
+        if (path == "/proxy/health") return textResp(200, "OK", "ok")
+        if (path != "/proxy") return textResp(404, "Not Found", "Not found")
+
+        val targetStr = uri.getQueryParameter("url")
+        val targetUrl = try {
+            if (targetStr.isNullOrBlank()) null else URL(targetStr)
+        } catch (_: Exception) {
+            null
+        } ?: return textResp(400, "Bad Request", "Bad url")
+        if (targetUrl.protocol != "http" && targetUrl.protocol != "https") {
+            return textResp(400, "Bad Request", "Only http(s) URLs")
+        }
+
+        val rangeHeader = requestHeaders.entries.firstOrNull { it.key.equals("range", ignoreCase = true) }?.value
+        val result = try {
+            openUpstream(targetUrl, rangeHeader)
+        } catch (err: Exception) {
+            return textResp(
+                502,
+                "Bad Gateway",
+                "Upstream error: ${err.message ?: err.javaClass.simpleName}",
+                mapOf("x-proxy-error" to "upstream-unreachable"),
+            )
+        }
+
+        val upstream = result.conn
+        val finalUrl = result.finalUrl
+        val status = result.status
+        val contentType = upstream.contentType ?: ""
+        val contentLength = upstream.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+        val contentRange = upstream.getHeaderField("Content-Range")
+        val acceptRanges = upstream.getHeaderField("Accept-Ranges")
+        val statusMsg = reasonPhrase(upstream.responseMessage, status)
+
+        val extra = linkedMapOf(
+            "Cache-Control" to "no-store",
+            "x-final-url" to finalUrl,
+            "x-proxy-upstream" to status.toString(),
+        )
+        if (!contentRange.isNullOrEmpty()) extra["Content-Range"] = contentRange
+        if (!acceptRanges.isNullOrEmpty()) extra["Accept-Ranges"] = acceptRanges
+
+        val looksHls = contentType.contains("mpegurl", ignoreCase = true) || HLS_URL_RE.containsMatchIn(finalUrl)
+        if (status in 200..299 && looksHls) {
+            return try {
+                val text = upstream.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                upstream.disconnect()
+                if (text.contains("#EXT-X-")) {
+                    val bytes = rewriteHls(text, finalUrl, "/proxy").toByteArray(Charsets.UTF_8)
+                    extra["Content-Type"] = "application/vnd.apple.mpegurl"
+                    extra["Content-Length"] = bytes.size.toString()
+                    resp(status, statusMsg, "application/vnd.apple.mpegurl", "utf-8", extra, ByteArrayInputStream(bytes))
+                } else {
+                    val (mime, enc) = parseMimeAndEncoding(contentType.ifEmpty { "text/plain; charset=utf-8" })
+                    val bytes = text.toByteArray(Charsets.UTF_8)
+                    extra["Content-Type"] = contentType.ifEmpty { "text/plain; charset=utf-8" }
+                    extra["Content-Length"] = bytes.size.toString()
+                    resp(status, statusMsg, mime, enc ?: "utf-8", extra, ByteArrayInputStream(bytes))
+                }
+            } catch (err: Exception) {
+                try { upstream.disconnect() } catch (_: Exception) {}
+                textResp(502, "Bad Gateway", "Upstream error: ${err.message ?: err.javaClass.simpleName}", mapOf("x-proxy-error" to "upstream-unreachable"))
+            }
+        }
+
+        val (mime, enc) = parseMimeAndEncoding(contentType)
+        if (contentType.isNotEmpty()) extra["Content-Type"] = contentType
+        if (contentLength >= 0L) extra["Content-Length"] = contentLength.toString()
+        val rawStream: InputStream? = if (status < 400) {
+            try { upstream.inputStream } catch (_: IOException) { null }
+        } else {
+            upstream.errorStream
+        }
+        if (rawStream == null) {
+            try { upstream.disconnect() } catch (_: Exception) {}
+            extra["Content-Length"] = "0"
+            return resp(status, statusMsg, mime, enc, extra, ByteArrayInputStream(ByteArray(0)))
+        }
+        val wrapped = object : FilterInputStream(BufferedInputStream(rawStream, 64 * 1024)) {
+            override fun close() {
+                try { super.close() } finally {
+                    try { upstream.disconnect() } catch (_: Exception) {}
+                }
+            }
+        }
+        return resp(status, statusMsg, mime, enc, extra, wrapped)
+    }
+
+    private fun openUpstream(targetUrl: URL, rangeHeader: String?): UpstreamResult {
+        val hostKey = targetUrl.authority ?: targetUrl.host
+        val knownUa = uaByHost[hostKey]
+        val order = if (knownUa != null) listOf(knownUa) + UAS.filter { it != knownUa } else UAS
+        var lastErr: Exception? = null
+        for (i in order.indices) {
+            val ua = order[i]
+            val attempt = try {
+                openFollowingRedirects(targetUrl, ua, rangeHeader)
+            } catch (err: Exception) {
+                lastErr = err
+                throw err
+            }
+            if (attempt.status !in REFUSED || i == order.lastIndex) {
+                if (attempt.status !in REFUSED) uaByHost[hostKey] = ua
+                return attempt
+            }
+            try { attempt.conn.disconnect() } catch (_: Exception) {}
+        }
+        throw lastErr ?: IOException("Upstream error")
+    }
+
+    private fun parseMimeAndEncoding(contentType: String): Pair<String, String?> {
+        if (contentType.isBlank()) return "application/octet-stream" to null
+        val parts = contentType.split(';')
+        val mime = parts[0].trim().ifEmpty { "application/octet-stream" }
+        val charset = parts.drop(1)
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.trim('"')
+            ?.ifEmpty { null }
+        return mime to charset
     }
 
     private fun handleClient(client: Socket) {
@@ -147,40 +307,23 @@ class LocalProxyServer {
                 return
             }
 
-            val hostKey = targetUrl.authority ?: targetUrl.host
-            val knownUa = uaByHost[hostKey]
-            val order = if (knownUa != null) listOf(knownUa) + UAS.filter { it != knownUa } else UAS
-
-            var finalUrl = targetUrl.toString()
-            var status = 0
-            for (i in order.indices) {
-                val ua = order[i]
-                val attempt = try {
-                    openFollowingRedirects(targetUrl, ua, rangeHeader)
-                } catch (err: Exception) {
-                    sendText(
-                        out,
-                        502,
-                        "Bad Gateway",
-                        "Upstream error: ${err.message ?: err.javaClass.simpleName}",
-                        mapOf("x-proxy-error" to "upstream-unreachable"),
-                    )
-                    return
-                }
-                conn = attempt.conn
-                finalUrl = attempt.finalUrl
-                status = attempt.status
-                if (status !in REFUSED) {
-                    uaByHost[hostKey] = ua
-                    break
-                }
-                if (i < order.lastIndex) {
-                    try { conn?.disconnect() } catch (_: Exception) {}
-                    conn = null
-                }
+            val result = try {
+                openUpstream(targetUrl, rangeHeader)
+            } catch (err: Exception) {
+                sendText(
+                    out,
+                    502,
+                    "Bad Gateway",
+                    "Upstream error: ${err.message ?: err.javaClass.simpleName}",
+                    mapOf("x-proxy-error" to "upstream-unreachable"),
+                )
+                return
             }
+            conn = result.conn
+            val finalUrl = result.finalUrl
+            val status = result.status
 
-            val upstream = conn ?: return
+            val upstream = conn
             val contentType = upstream.contentType ?: ""
             val contentLength = upstream.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
             val contentRange = upstream.getHeaderField("Content-Range")
@@ -334,13 +477,13 @@ class LocalProxyServer {
         return null
     }
 
-    private fun corsHeaders(): LinkedHashMap<String, String> = linkedMapOf(
+    private fun corsHeaders(kind: String = "android-tv"): LinkedHashMap<String, String> = linkedMapOf(
         "Access-Control-Allow-Origin" to "*",
         "Access-Control-Allow-Headers" to "range, content-type, authorization",
         "Access-Control-Allow-Methods" to "GET, PUT, POST, DELETE, OPTIONS",
         "Access-Control-Expose-Headers" to "content-length, content-range, content-type, x-final-url, x-proxy-kind, x-proxy-upstream, x-proxy-error",
         "Access-Control-Allow-Private-Network" to "true",
-        "x-proxy-kind" to "android-tv",
+        "x-proxy-kind" to kind,
     )
 
     private fun writeResponseHead(out: BufferedOutputStream, status: Int, msg: String, extra: Map<String, String>) {
