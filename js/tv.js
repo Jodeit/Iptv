@@ -1534,13 +1534,15 @@ function initTV() {
   };
   // Your channels showing a game, the best first (the one the scoreboard picked, then ones whose guide names the teams)
   function carriers(g) {
-    const t = Date.now(), out = [];
+    const t = Date.now(), confirmed = [], fallback = [];
     for (const ch of liveAll()) {
       if (!sports.gamesFor(ch).some((x) => x.key === g.key)) continue;
       const p = g.when === 'tomorrow' ? null : T().guide.peek(ch, g.when === 'live' || g.when === 'final' ? t : g.start + 60_000)?.now;
-      if (g.when !== 'tomorrow' && !sports.confirms(ch, g, p)) continue;
-      out.push({ ch, p, named: p ? sports.mentions(g, p) : 0 });
+      const entry = { ch, p, named: p ? sports.mentions(g, p) : 0 };
+      if (g.when === 'tomorrow' || sports.confirms(ch, g, p)) confirmed.push(entry);
+      else if (g.when !== 'final' && g.sport !== 'Golf' && !sports.isServiceChannel(ch)) fallback.push(entry);
     }
+    const out = confirmed.length ? confirmed : fallback;
     const pick = scoreData.find((x) => x.g.key === g.key && !x.ch._none)?.ch._real;
     return out.sort((a, b) => (b.ch === pick) - (a.ch === pick) || b.named - a.named);
   }
@@ -1560,9 +1562,10 @@ function initTV() {
   function spDetail(g) {
     if (!g) return `<div class="sp-empty">${ICONS.sports}<b>No games right now</b><small>Scores show here as soon as today’s games start</small></div>`;
     const ch = carriers(g);
+    const hasNet = !ch.length && g.when === 'final' && g.networks?.length && liveAll().some((c) => sports.gamesFor(c).some((x) => x.key === g.key));
     const watch = ch.length
       ? ch.slice(0, 4).map(({ ch: c }, i) => `<button class="sp-watch${i ? '' : ' first'}" data-ch="${esc(c.id)}">${dashLogo(c)}<span><b>${i ? '' : '▶ '}Watch on ${esc(c.clean || cleanName(c.name))}</b><small>${esc([c.num && `Ch ${c.num}`, c.group].filter(Boolean).join(' · '))}</small></span></button>`).join('')
-      : `<p class="sp-none">${g.networks?.length ? `On ${esc(g.networks.join(', '))}, which isn’t one of your channels` : 'None of your channels is showing this'}</p>`;
+      : `<p class="sp-none">${hasNet ? `Final · aired on ${esc(g.networks.join(', '))}` : g.networks?.length ? `On ${esc(g.networks.join(', '))}, which isn’t one of your channels` : 'None of your channels is showing this'}</p>`;
     let body = '';
     if (g.leaderboard) {
       body = `<b class="sp-d-title">${esc(g.title)}</b><span class="sp-d-when">${spWhen(g)}</span>

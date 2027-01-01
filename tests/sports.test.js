@@ -89,3 +89,21 @@ test('baseball situation reads like a broadcast', async () => {
   assert.equal(situation({ balls: 2, strikes: 1, outs: 1, onFirst: true, onThird: true }), '2-1, 1 out, on 1st, 3rd');
   assert.equal(situation(null), '');
 });
+
+test('netKey normalizes IPTV channel feeds and ESPN network aliases', async () => {
+  const { netKey } = await import('../js/sports.js');
+  assert.equal(netKey('US - TNT EAST HD ◉'), 'tnt');
+  assert.equal(netKey('TNT EAST'), 'tnt');
+  assert.equal(netKey('US - TBS EAST HD ◉'), 'tbs');
+  assert.equal(netKey('US - TBS WEST HD'), 'tbs');
+  assert.equal(netKey('USA Network'), 'usa');
+  assert.equal(netKey('USA Net'), 'usa');
+  assert.equal(netKey('USA East HD'), 'usa');
+  assert.equal(netKey('US - USA Network East HD'), 'usa');
+  assert.equal(netKey('USA ESPN PLUS'), 'espnplus');
+  assert.equal(netKey('US - TRU TV EAST HD'), 'trutv');
+  assert.equal(netKey('NFLN'), 'nflnetwork');
+  assert.equal(netKey('US - NFL NETWORK HD'), 'nflnetwork');
+  assert.equal(netKey('HBO Max'), 'max');
+  assert.equal(netKey('TNT Sports 1'), 'tntsports1');
+});

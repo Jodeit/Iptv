@@ -53,8 +53,32 @@ export const sportOf = (league) => {
   return SPORT_NAMES[key] || (key ? `${key[0].toUpperCase()}${key.slice(1)}` : 'Other');
 };
 // Channel names and ESPN's network names for the same channel, brought to one spelling
-const ALIAS = { espn1: 'espn', foxsports1: 'fs1', foxsports2: 'fs2', bigtennetwork: 'btn', accnetwork: 'accn', cbssportsnetwork: 'cbssn', espnnews: 'espnews', secnetworkplus: 'secnetwork', golfchnl: 'golfchannel' };
-const net = (s) => { const k = String(s || '').toLowerCase().replace(/\+/g, 'plus').replace(/\b(hd|us|usa|fhd|4k)\b/g, '').replace(/[^a-z0-9]/g, ''); return ALIAS[k] || k; };
+const ALIAS = {
+  espn1: 'espn', foxsports1: 'fs1', foxsports2: 'fs2', bigtennetwork: 'btn', bigten: 'btn',
+  accnetwork: 'accn', accnet: 'accn', cbssportsnetwork: 'cbssn', cbssports: 'cbssn',
+  nbcsports: 'nbcsn', espnnews: 'espnews', secnetworkplus: 'secnetwork', secn: 'secnetwork', secnet: 'secnetwork',
+  golfchnl: 'golfchannel', golf: 'golfchannel',
+  nfln: 'nflnetwork', nflnet: 'nflnetwork', nhln: 'nhlnetwork', nhlnet: 'nhlnetwork',
+  mlbn: 'mlbnetwork', mlbnet: 'mlbnetwork',
+  usanet: 'usa', usanetwork: 'usa', thecw: 'cw', iontv: 'ion', tnttv: 'tnt', tbstv: 'tbs',
+  hbomax: 'max', amazonprimevideo: 'primevideo', amazonprime: 'primevideo', appletv: 'appletvplus',
+};
+export function netKey(s) {
+  let raw = String(s || '').toLowerCase().replace(/\+/g, 'plus');
+  // Strip stacked leading region/country prefixes like "US -", "USA |", "AM |"
+  for (let i = 0; i < 3; i++) raw = raw.replace(/^\s*(?:us|usa|am|ca|uk|en|eng)\s*[:|\-–]+\s+/, '');
+  // Strip feed direction, quality, and encoding tokens (leaving non-alnum symbols for later)
+  raw = raw.replace(/\b(?:east|west|pacific|atlantic|central|mountain|feed|hd|fhd|uhd|sd|4k|8k|raw|hevc|h\.?26[45]|60\s?fps|50\s?fps|vip|hq|lq|backup)\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  // Strip leading "us " (when followed by another word) and "usa " (unless it's "USA Network / Net / TV / Channel")
+  raw = raw.replace(/^\s*us\s+(?=\S)/, '')
+    .replace(/^\s*usa\s+(?!(?:network|net|tv|channel)\b)(?=\S)/, '');
+  // Strip trailing " us" / " usa" only when preceded by another word
+  raw = raw.replace(/(\S+)\s+(?:us|usa)\s*$/, '$1');
+  const k = raw.replace(/[^a-z0-9]/g, '');
+  return ALIAS[k] || k;
+}
+const net = netKey;
 
 const ord = (n) => ['', '1st', '2nd', '3rd', '4th'][n] || `${n}th`;
 export function normalize(ev, league = '') {
