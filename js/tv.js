@@ -67,12 +67,12 @@ function initTV() {
   // TV: one line across the top of every tab, the wordmark in the left corner, the clock in the right, and the menu
   // floating between them as a small pill that opens up when you go to it (mtivi-style)
   if (!WEB) {
-    const top = el('div', 'tvh-topbar', '<img class="tvh-mark" src="img/wordmark.svg" alt="Tuner"><span class="tvh-clock"><b></b><small></small></span>');
+    const top = el('div', 'tvh-topbar', `<span class="tvh-brand"><img class="tvh-mark" src="img/wordmark.svg" alt="Tuner"><span class="tvh-brand-ver">v${esc(VERSION)}</span></span><span class="tvh-clock"><b></b><small></small></span>`);
     home.prepend(top);
     const tick = () => {
       const now = new Date();
-      top.querySelector('b').textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      top.querySelector('small').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+      top.querySelector('.tvh-clock b').textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      top.querySelector('.tvh-clock small').textContent = now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     };
     tick(); setInterval(tick, 15000);
   }
@@ -719,6 +719,11 @@ function initTV() {
         ? `Update ${latest && latest !== VERSION ? `to ${latest} ` : ''}ready: press OK`
         : `v${VERSION}${window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : ''}`;
       verEl.title = updateReady ? 'Install update' : `Tuner v${VERSION} — click to reload`;
+    }
+    const brandVer = home.querySelector('.tvh-brand-ver');
+    if (brandVer) {
+      brandVer.classList.toggle('new', updateReady);
+      brandVer.textContent = updateReady && latest && latest !== VERSION ? `v${VERSION} → ${latest}` : `v${VERSION}`;
     }
     osd.classList.toggle('update', updateReady);
     const clock = home.querySelector('.tvh-clock');
@@ -1530,7 +1535,7 @@ function initTV() {
       if (mini) tiles.push('<span class="dash-spacer s2" aria-hidden="true"></span>');
     }
     bodyEl.className = 'tvh-body dash';
-    bodyEl.innerHTML = `${!WEB ? '' : `<div class="dash-top"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>`}<div class="dash-grid">${tiles.join('')}</div>`;
+    bodyEl.innerHTML = `${!WEB ? '' : `<div class="dash-top"><span class="dash-brand"><img class="dash-mark" src="img/wordmark.svg" alt="Tuner"><span class="dash-brand-ver">v${esc(VERSION)}</span></span><span class="dash-clock"><b>${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</b>${esc(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>`}<div class="dash-grid">${tiles.join('')}</div>`;
     for (const img of bodyEl.querySelectorAll('.dash-grid img')) img.onerror = () => img.remove();
   }
   function dashGo(k) {

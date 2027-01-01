@@ -1666,6 +1666,8 @@ html.zap-open .tv-osd .osd-desc { -webkit-line-clamp: 1; }
 .tvh-body.dash { padding: 18px 20px 24px; }
 .dash-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 4px 16px; }
 .dash-mark { height: 30px; width: auto; }
+.dash-brand { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.dash-brand-ver { font-size: 11px; line-height: 1; font-weight: 600; letter-spacing: .04em; color: var(--ink-3, #8a7d68); }
 .dash-clock { font-size: 15px; color: var(--ink-3); text-align: right; display: grid; }
 .dash-clock b { font-size: 22px; color: var(--ink); font-weight: 700; }
 .dash-grid { display: grid; grid-auto-flow: row dense; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(118px, auto); gap: 14px; }
@@ -2009,6 +2011,9 @@ html.tv:not(.tv-web) .tvh-main.drawer .tvh-chips::after { top: 20px; width: 19px
 .tvh-topbar { display: none; }
 html.tv:not(.tv-web) .tvh-topbar { display: flex; position: absolute; z-index: 5; top: 0; left: 0; right: 0; height: 64px; padding: 0 40px; align-items: center; justify-content: space-between; pointer-events: none; }
 html.tv:not(.tv-web) .tvh-mark { height: 24px; width: auto; filter: drop-shadow(0 1px 4px rgba(0,0,0,.6)); }
+html.tv:not(.tv-web) .tvh-brand { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+html.tv:not(.tv-web) .tvh-brand-ver { font-size: 11px; line-height: 1; font-weight: 600; letter-spacing: .04em; color: var(--ink-3, #aaa); text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+html.tv:not(.tv-web) .tvh-brand-ver.new { color: var(--gold, #f1c26b); }
 html.tv:not(.tv-web) .tvh-clock { display: grid; justify-items: end; line-height: 1.15; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
 html.tv:not(.tv-web) .tvh-clock b { font-size: 19px; font-weight: 700; color: var(--ink, #fff); }
 html.tv:not(.tv-web) .tvh-clock small { font-size: 12px; color: var(--ink-3, #aaa); }
