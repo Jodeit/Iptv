@@ -1367,7 +1367,7 @@ async function loadPlaylistInner(url, name, { fresh = true, quiet = false, reval
     setLast({ url, name });
     rememberPlaylist(name, url, fresh);
     hideLoading();
-    setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
+    setStatus(state.current && statusBefore && !/^Couldn’t|^Error/i.test(statusBefore) ? statusBefore : `${channels.length.toLocaleString()} channels loaded`);
   } catch (err) {
     if (stale()) return;
     ui.hideLoading();
@@ -1479,7 +1479,7 @@ async function loadXtream(url, name, xt, key, { fresh, quiet, revalidate, seq },
     setLast({ url, name });
     rememberPlaylist(name, url, fresh);
     hideLoading();
-    setStatus(state.current && statusBefore ? statusBefore : 'Pick a channel to start');
+    setStatus(state.current && statusBefore && !/^Couldn’t|^Error/i.test(statusBefore) ? statusBefore : `${channels.length.toLocaleString()} channels loaded`);
   } catch (err) {
     if (stale()) return true;
     ui.hideLoading();
@@ -2235,7 +2235,7 @@ function liveStatus() {
 video.addEventListener('playing', () => { setStatus(liveStatus()); syncMute(); });
 // Keep the buffer readout fresh while playing, so you can see whether the cushion holds.
 setInterval(() => {
-  if (!video.paused && !loading.active && state.status.startsWith('Live')) setStatus(liveStatus());
+  if (!document.hidden && !isTV && !video.paused && !loading.active && state.status.startsWith('Live')) setStatus(liveStatus());
 }, 2000);
 
 // ---------- 3D mode + settings ----------
@@ -2987,6 +2987,22 @@ window.o3xr = {
       audioBytes: video.webkitAudioDecodedByteCount, videoBytes: video.webkitVideoDecodedByteCount,
       muted: video.muted, volume: video.volume, warnings: [...playWarnings], log: player.report.slice(-40),
     }),
+    altLiveEngine: () => {
+      const ch = state.current;
+      if (!ch || kindOf(ch) !== 'live') return '';
+      const all = streamCandidates(ch);
+      if (player.lastEngine === 'mpegts' && window.Hls?.isSupported?.() && all.some((c) => isHls(c.hint || c.src))) return 'hlsjs';
+      if (player.lastEngine === 'hlsjs' && window.mpegts?.getFeatureList?.().mseLivePlayback && all.some((c) => !isHls(c.hint || c.src))) return 'mpegts';
+      return '';
+    },
+    switchLiveEngine: async (engine) => {
+      const ch = state.current;
+      if (!ch || kindOf(ch) !== 'live' || !engine) return false;
+      const all = streamCandidates(ch);
+      const wantHls = engine === 'hlsjs';
+      const ordered = [...all].sort((a, b) => (wantHls ? isHls(b.hint || b.src) - isHls(a.hint || a.src) : isHls(a.hint || a.src) - isHls(b.hint || b.src)));
+      return player.load(ordered, { live: true, keepReport: true, engine }).catch(() => false);
+    },
     // A Matroska file the built-in player plays without sound (E-AC-3, DTS…): play it through the MKV remuxer, which
     // converts that audio. Falls back to the built-in player if the remuxer cannot take it. → true if sound should work
     fixAudio: async () => {

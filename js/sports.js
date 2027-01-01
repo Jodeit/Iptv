@@ -245,6 +245,7 @@ const chKey = (ch) => {
   if (typeof ch === 'object' && ch) chKeys.set(ch, { src, k });
   return k;
 };
+export const channelNetKey = (ch) => chKey(ch);
 // Every game on today's boards (and tomorrow's once asked for), once each, in gamesFor's shape
 export function allGames() {
   const seen = new Set(), out = [];

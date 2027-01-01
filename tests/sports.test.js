@@ -119,3 +119,11 @@ test('resolveSportsFilter defaults to Live now when live games exist and honors 
   assert.equal(resolveSportsFilter(SP_LIVE, { picked: true, liveCount: 0, leagues: ['NBA'] }), '');
   assert.equal(resolveSportsFilter(SP_LIVE, { picked: true, liveCount: 1, leagues: ['NBA'] }), SP_LIVE);
 });
+
+test('channelNetKey normalizes channel names and preserves ESPN PLUS feeds', async () => {
+  const { channelNetKey } = await import('../js/sports.js');
+  assert.equal(channelNetKey({ name: 'US - TNT EAST HD ◉', group: 'AM | USA | ENTERTAINMENT' }), 'tnt');
+  assert.equal(channelNetKey({ name: 'US - TBS WEST HD', group: 'AM | USA | ENTERTAINMENT' }), 'tbs');
+  assert.equal(channelNetKey({ name: 'ESPN', group: 'ESPN PLUS' }), 'espnplus');
+  assert.equal(channelNetKey({ name: 'ESPN 2', group: 'USA SPORTS' }), 'espn2');
+});

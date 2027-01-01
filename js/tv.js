@@ -135,9 +135,10 @@ function initTV() {
   function warmSearch(now = false) {
     const sig = searchSignature();
     if (!sig || sig === warmSig) return;
-    if (!now && !WEB && O().state.current) return;
+    if (!now && !WEB) return;
     clearTimeout(warmTimer);
     warmTimer = setTimeout(() => {
+      if (document.hidden || (!now && !WEB)) return;
       const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 50));
       idle(async () => {
         if (searchSignature() !== sig || warmSig === sig) return;
@@ -1558,9 +1559,34 @@ function initTV() {
     return all.sort((a, b) => a.leagueRank - b.leagueRank || order[a.when] - order[b.when] || (a.when === 'final' ? b.start - a.start : a.start - b.start));
   };
   // Your channels showing a game, the best first (the one the scoreboard picked, then ones whose guide names the teams)
+  let spNetSig = '', spNetMap = new Map();
+  function spNetIndex() {
+    const list = liveAll();
+    const sig = `${list.length}|${list[0]?.id}|${list[list.length - 1]?.id}`;
+    if (sig === spNetSig) return spNetMap;
+    spNetSig = sig;
+    spNetMap = new Map();
+    for (const ch of list) {
+      const k = sports.channelNetKey(ch);
+      if (!k) continue;
+      let arr = spNetMap.get(k);
+      if (!arr) { arr = []; spNetMap.set(k, arr); }
+      arr.push(ch);
+    }
+    return spNetMap;
+  }
   function carriers(g) {
     const t = Date.now(), confirmed = [], fallback = [];
-    for (const ch of liveAll()) {
+    const byNet = spNetIndex();
+    const pool = [];
+    const seen = new Set();
+    for (const n of g.networks || []) {
+      const k = sports.netKey(n);
+      for (const ch of byNet.get(k) || []) {
+        if (!seen.has(ch)) { seen.add(ch); pool.push(ch); }
+      }
+    }
+    for (const ch of (g.networks?.length ? pool : liveAll())) {
       if (!sports.gamesFor(ch).some((x) => x.key === g.key)) continue;
       const p = g.when === 'tomorrow' ? null : T().guide.peek(ch, g.when === 'live' || g.when === 'final' ? t : g.start + 60_000)?.now;
       const entry = { ch, p, named: p ? sports.mentions(g, p) : 0 };
@@ -3206,6 +3232,7 @@ function initTV() {
       const row = (k, v, cls = '') => `<dt>${k}</dt><dd class="${cls}">${v}</dd>`;
       const labels = T().faultLabels || {};
       const diag = si.diagnosis;
+      const altEng = live ? (T().altLiveEngine?.() || '') : '';
       menu = `<div class="tvc-menu tvc-info"><h3>Stream info</h3><dl class="tvi-grid">
         ${si.playlist ? row('Playlist', esc(si.playlist)) : ''}
         ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${viaLabel ? ` (${esc(viaLabel)})` : ''}${converted ? ' · audio converted for this TV' : ''}`)}
@@ -3217,7 +3244,7 @@ function initTV() {
         ${diag ? row('Last fault', `${esc(labels[diag.fault] || diag.fault)} (${esc(diag.code)}): ${esc(diag.summary)}`, 'bad') : ''}
         ${(si.warnings || []).length ? row('Notes', (si.warnings || []).map(esc).join('<br>'), 'bad') : ''}
         ${problems.length ? row('Last problem', problems.map(esc).join('<br>'), 'bad') : ''}
-      </dl><button class="tvc-opt" data-k="o:close">Close</button></div>`;
+      </dl><div class="tvi-actions">${altEng ? `<button class="tvc-opt" data-k="o:eng:${altEng}">Try ${altEng === 'hlsjs' ? 'HLS' : 'MPEG-TS'}</button>` : ''}<button class="tvc-opt" data-k="o:close">Close</button></div></div>`;
       T().probeStream?.().then((p) => {
         const f = controls.querySelector('.tvi-format');
         if (!f) return;
@@ -3287,7 +3314,7 @@ function initTV() {
     q('[data-k="info"]').onclick = () => {
       controlsMenu = 'info';
       paintControls();
-      controls.querySelector('.tvc-opt')?.focus({ preventScroll: true });
+      controls.querySelector('[data-k="o:close"], .tvc-opt')?.focus({ preventScroll: true });
       const infoEl = controls.querySelector('.tvc-info');
       if (infoEl) infoEl.scrollTop = 0;
     };
@@ -3295,6 +3322,16 @@ function initTV() {
     for (const b of controls.querySelectorAll('.tvc-opt')) {
       b.onclick = () => {
         const key = b.dataset.k.slice(2);
+        if (key.startsWith('eng:')) {
+          const target = key.slice(4);
+          controlsMenu = '';
+          closeControls();
+          T().toast(`Switching to ${target === 'hlsjs' ? 'HLS' : 'MPEG-TS'}…`);
+          T().switchLiveEngine?.(target).then((ok) => {
+            if (!ok) T().toast(`${target === 'hlsjs' ? 'HLS' : 'MPEG-TS'} didn’t play on this channel`, true);
+          });
+          return;
+        }
         if (controlsMenu === 'audio') T().setAudio(key); else if (controlsMenu === 'cc') T().setText(key);
         const was = controlsMenu;
         controlsMenu = '';
