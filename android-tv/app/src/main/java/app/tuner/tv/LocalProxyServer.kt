@@ -1,6 +1,7 @@
 package app.tuner.tv
 
 import android.net.Uri
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -38,7 +39,7 @@ class LocalProxyServer {
         const val MAX_REDIRECTS = 6
         const val CONNECT_TIMEOUT_MS = 15_000
         const val READ_TIMEOUT_MS = 30_000
-        const val COPY_BUFFER_BYTES = 16 * 1024
+        const val COPY_BUFFER_BYTES = 32 * 1024
     }
 
     private val running = AtomicBoolean(false)
@@ -91,8 +92,9 @@ class LocalProxyServer {
         var conn: HttpURLConnection? = null
         try {
             client.soTimeout = READ_TIMEOUT_MS
+            client.tcpNoDelay = true
             val input = client.getInputStream()
-            val out = BufferedOutputStream(client.getOutputStream())
+            val out = BufferedOutputStream(client.getOutputStream(), 64 * 1024)
 
             val head = readHeaders(input) ?: return
             val lines = head.split("\r\n")
@@ -226,7 +228,7 @@ class LocalProxyServer {
                 extra["Content-Length"] = contentLength.toString()
                 writeResponseHead(out, status, statusMsg, extra)
                 out.flush()
-                bodyStream.use { src ->
+                BufferedInputStream(bodyStream, 64 * 1024).use { src ->
                     while (true) {
                         val n = src.read(buf)
                         if (n < 0) break
@@ -240,7 +242,7 @@ class LocalProxyServer {
                 extra["Transfer-Encoding"] = "chunked"
                 writeResponseHead(out, status, statusMsg, extra)
                 out.flush()
-                bodyStream.use { src ->
+                BufferedInputStream(bodyStream, 64 * 1024).use { src ->
                     while (true) {
                         val n = src.read(buf)
                         if (n < 0) break

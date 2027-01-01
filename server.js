@@ -101,6 +101,7 @@ async function proxy(req, res, target) {
     return res.end(text);
   }
 
+  res.socket?.setNoDelay(true);
   res.writeHead(up.status, out);
   if (!up.body) return res.end();
   Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
@@ -218,6 +219,7 @@ const tls = process.env.CERT && process.env.KEY
   ? { cert: fs.readFileSync(process.env.CERT), key: fs.readFileSync(process.env.KEY) }
   : null;
 const server = tls ? https.createServer(tls, handler) : http.createServer(handler);
+server.requestTimeout = 0;
 server.listen(PORT, HOST, () => {
   const scheme = tls ? 'https' : 'http';
   console.log(`Tuner on ${scheme}://localhost:${PORT} (proxy at /proxy)`);

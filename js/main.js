@@ -1085,7 +1085,7 @@ function streamCandidates(ch, sourceUrl = state.source?.url, { dupes = true } = 
   // the proxy: the playback log had first pictures taking 42 s on the TV (15 s waiting on the .m3u8 with hls.js, 15 s
   // more with the built-in player) against 1 to 3 s for the plain stream. HLS stays first where mpegts.js can't run
   // (iPhone, iPad). Whatever works is remembered per provider (js/stream.js), so this only decides the first try.
-  const tsFirst = kind === 'live' && !!window.mpegts?.getFeatureList?.().mseLivePlayback;
+  const tsFirst = kind === 'live' && settings.hlsEngine !== 'hlsjs' && !!window.mpegts?.getFeatureList?.().mseLivePlayback;
   const urls = [...[ch.url, ...own].sort((a, b) => (tsFirst ? isHls(a) - isHls(b) : isHls(b) - isHls(a))), ...dupeUrls];
   const direct = urls.filter((u) => !isMixed(u)).map((u) => ({ src: u, hint: u }));
   const via = urls.map((u) => ({ src: proxied(u), hint: u, label: 'proxy' }));

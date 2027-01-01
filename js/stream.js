@@ -16,7 +16,11 @@ export const setAirPlay = (on) => { airPlay = !!on; };
 
 // Seconds to keep buffered ahead: a bigger cushion rides out slow providers and proxies.
 // preroll = seconds to build up before a movie file starts playing.
-const BUFFER_LEVELS = { normal: { ahead: 45, hls: 60, preroll: 0 }, large: { ahead: 150, hls: 180, preroll: 20 }, max: { ahead: 400, hls: 400, preroll: 45 } };
+const BUFFER_LEVELS = {
+  normal: { ahead: 45, hls: 60, preroll: 0, tsStash: 1024 * 1024, tsPreroll: 1.5 },
+  large: { ahead: 150, hls: 180, preroll: 20, tsStash: 2 * 1024 * 1024, tsPreroll: 3.0 },
+  max: { ahead: 400, hls: 400, preroll: 45, tsStash: 4 * 1024 * 1024, tsPreroll: 5.0 },
+};
 let bufferLevel = BUFFER_LEVELS.normal;
 export const setBufferLevel = (k) => { bufferLevel = BUFFER_LEVELS[k] || BUFFER_LEVELS.normal; };
 
@@ -74,6 +78,7 @@ export class StreamPlayer {
     const token = ++this.token;
     this.destroy();
     let list = (Array.isArray(sources) ? sources : [sources]).map((s) => (typeof s === 'string' ? { src: s, hint: s } : s));
+    let switchedToHls = false;
     if (!reconnect) {
       this.sources = list;
       this.sticky = { engine: only, force: forceTranscode };
@@ -83,9 +88,17 @@ export class StreamPlayer {
       this.lastDiagnosis = null;
       this.lastVia = '';
       if (!keepReport) this.report = [];
-    } else if (this.winner) {
-      // Go straight back to what worked.
-      list = [this.winner.source, ...list.filter((x) => x !== this.winner.source)];
+    } else if (this.winner || (this.live && this.lastEngine === 'mpegts' && this.reconnects >= 2)) {
+      // Go straight back to what worked, or switch to HLS after repeated MPEG-TS stalls.
+      const reordered = reorderReconnectSources(list, {
+        live: this.live,
+        lastEngine: this.lastEngine,
+        reconnects: this.reconnects,
+        winnerSource: this.winner?.source || null,
+      });
+      list = reordered.list;
+      switchedToHls = reordered.switchedToHls;
+      if (switchedToHls) this.log('↻ switching from MPEG-TS to HLS for deeper buffering after repeated stalls');
       await new Promise((r) => setTimeout(r, 1500)); // give the provider a moment to release the old connection
       if (token !== this.token) return false;
     }
@@ -101,7 +114,7 @@ export class StreamPlayer {
       const i = pref ? plans.findIndex((p) => planShape(p) === pref) : -1;
       if (i > 0) plans.unshift(...plans.splice(i, 1));
     }
-    if (reconnect && this.lastEngine) {
+    if (reconnect && this.lastEngine && !switchedToHls) {
       const i = plans.findIndex((p) => p.source === list[0] && p.engine === this.lastEngine);
       if (i > 0) plans.unshift(...plans.splice(i, 1));
     }
@@ -258,7 +271,8 @@ export class StreamPlayer {
       const v = this.video;
       if (v.paused || v.currentTime !== last || v.webkitCurrentPlaybackTargetIsWireless) { last = v.currentTime; stalled = 0; return; }
       stalled += 2;
-      if (stalled >= 20) this.recover(token, 'stream stalled');
+      const limit = this.lastEngine === 'mpegts' ? 12 : 20;
+      if (stalled >= limit) this.recover(token, 'stream stalled');
     }, 2000);
   }
 
@@ -458,9 +472,12 @@ export class StreamPlayer {
         enableWorker: true,
         // Buffer before starting and don't keep jumping to the live edge: smoother on slow links.
         enableStashBuffer: true,
-        stashInitialSize: 512 * 1024,
+        stashInitialSize: bufferLevel.tsStash,
         liveBufferLatencyChasing: false,
         autoCleanupSourceBuffer: true,
+        autoCleanupMaxBackwardDuration: 30,
+        autoCleanupMinBackwardDuration: 15,
+        fixAudioTimestampGap: true,
       });
       this.ts = p;
       const v = this.video;
@@ -469,11 +486,43 @@ export class StreamPlayer {
         if (v.paused && s.speed) this.progress(token, 'Receiving', `${Math.round(s.speed)} KB/s`, this.bufferedAhead() / 3);
       });
       let started = false;
-      const ok = () => { started = true; cleanup(); resolve(); };
-      const cleanup = () => { v.removeEventListener('loadedmetadata', ok); clearTimeout(t); };
-      const t = setTimeout(() => { cleanup(); reject(new Error('mpegts timeout')); }, 15000);
+      let settled = false;
+      let poll = null;
+      const cleanup = () => {
+        v.removeEventListener('loadedmetadata', ok);
+        clearTimeout(t);
+        if (poll) { clearInterval(poll); poll = null; }
+      };
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const ok = () => {
+        if (started) return;
+        started = true;
+        clearTimeout(t);
+        v.removeEventListener('loadedmetadata', ok);
+        const target = bufferLevel.tsPreroll || 0;
+        const maxWait = Math.min(6000, target * 2000);
+        if (!target || this.bufferedAhead() >= target) { done(); return; }
+        const waitStart = Date.now();
+        poll = setInterval(() => {
+          if (token !== this.token || this.ts !== p) { done(); return; }
+          if (this.bufferedAhead() >= target || Date.now() - waitStart >= maxWait) done();
+        }, 150);
+      };
+      const t = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('mpegts timeout'));
+      }, 15000);
       p.on(mpegts.Events.ERROR, (type, detail, info) => {
-        if (started) return this.recover(token, `${type}: ${detail}`);
+        if (started && settled) return this.recover(token, `${type}: ${detail}`);
+        if (settled) return;
+        settled = true;
         cleanup();
         const extra = info?.code > 0 ? ` (HTTP ${info.code})` : info?.msg ? ` (${info.msg})` : '';
         reject(new Error(`${type}: ${detail}${extra}`));
@@ -498,6 +547,18 @@ export function unsupportedFormat(url) {
 
 // What worked last per provider (host of the stream address), for live channels: 'proxy|hls|hlsjs' and the like.
 const PREF_KEY = 'tuner.streamPref';
+export function reorderReconnectSources(list, { live = false, lastEngine = null, reconnects = 0, winnerSource = null } = {}) {
+  if (live && lastEngine === 'mpegts' && reconnects >= 2 && list.some((x) => formatOf(x.hint || x.src) === 'hls')) {
+    const hls = list.filter((x) => formatOf(x.hint || x.src) === 'hls');
+    const rest = list.filter((x) => formatOf(x.hint || x.src) !== 'hls');
+    return { list: [...hls, ...rest], switchedToHls: true };
+  }
+  if (winnerSource) {
+    return { list: [winnerSource, ...list.filter((x) => x !== winnerSource)], switchedToHls: false };
+  }
+  return { list, switchedToHls: false };
+}
+
 const formatOf = (u) => {
   const path = String(u || '').split('?')[0].toLowerCase();
   if (/\.m3u8?$/.test(path) || String(u).includes('m3u8')) return 'hls';
