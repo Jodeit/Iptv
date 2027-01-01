@@ -903,7 +903,7 @@ async function explainRefusal(report, info) {
         msg = `The provider refused this stream (${code}) although the account is active (${acct.active ?? '?'} of ${acct.max ?? '?'} connections in use).${said} ${others}`;
         // Through the hosted proxy the provider sees Cloudflare's servers, not your home. Many providers answer account
         // checks from anywhere but only stream to home connections (or lock an account to one internet provider).
-        if (!info?.othersWorked && report.some((l) => /\(proxy\)/.test(l)) && !settings.proxyUrl && location.protocol === 'https:') {
+        if (!info?.othersWorked && report.some((l) => /\(proxy\)/.test(l)) && !settings.proxyUrl && location.protocol === 'https:' && (!proxy.kind || proxy.kind === 'cloudflare')) {
           msg = `The provider refused this stream (${code}) even though the account has a free connection (${acct.active ?? '?'} of ${acct.max ?? '?'} in use).${said} `
             + 'It most likely won’t stream to Cloudflare’s servers, which this page has to go through. '
             + (device.headset ? 'Watch in the Tuner app on the Quest (it connects from your home), or ' : '')
@@ -1025,13 +1025,16 @@ async function downloadForTest(url, xt) {
 // server.js (same origin) or a remote proxy (server.js elsewhere, proxy/worker.js on
 // Cloudflare) exposes <base>?url=…. When one is reachable, sources the
 // browser can't reach directly (no CORS headers, or http:// on an https:// page) go through it.
-const proxy = { available: false, base: 'proxy', blockedHosts: new Set(store.get('blockedHosts', [])) };
+const proxy = { available: false, kind: '', base: 'proxy', blockedHosts: new Set(store.get('blockedHosts', [])) };
 
-// A configured proxy URL wins; otherwise look for server.js on this origin.
+// A configured proxy URL wins; otherwise use the Android TV app's built-in proxy if present,
+// or look for server.js / Worker on this origin.
 function proxyBase() {
   const u = (settings.proxyUrl || '').trim().replace(/\/+$/, '');
-  if (!u) return 'proxy';
-  return /\/proxy$/.test(u) ? u : `${u}/proxy`;
+  if (u) return /\/proxy$/.test(u) ? u : `${u}/proxy`;
+  const local = (window.TunerLocalProxy?.baseUrl?.() || '').trim().replace(/\/+$/, '');
+  if (local) return `${local}/proxy`;
+  return 'proxy';
 }
 
 async function detectProxy() {
@@ -1039,7 +1042,8 @@ async function detectProxy() {
   try {
     const r = await fetch(`${proxy.base}/health`, { cache: 'no-store' });
     proxy.available = r.ok && (await r.text()) === 'ok';
-  } catch { proxy.available = false; }
+    proxy.kind = proxy.available ? (r.headers.get('x-proxy-kind') || '') : '';
+  } catch { proxy.available = false; proxy.kind = ''; }
   renderProxyStatus();
 }
 
@@ -1097,7 +1101,9 @@ function renderProxyStatus() {
   if (!el) return;
   const remote = !!settings.proxyUrl;
   el.textContent = proxy.available
-    ? `Proxy online${remote ? ` at ${new URL(proxy.base, location.href).host}` : ''}: sources that block browsers get routed through it.`
+    ? !remote && proxy.kind === 'android-tv'
+      ? 'Proxy online (built into this TV app): streams connect directly from your home network.'
+      : `Proxy online${remote ? ` at ${new URL(proxy.base, location.href).host}` : ''}: sources that block browsers get routed through it.`
     : remote
       ? 'Can’t reach that proxy. Check the URL, and that it uses https:// if this page does.'
       : 'No proxy. Run “node server.js”, or enter the URL of your own proxy above, to play IPTV servers that block browsers (most Xtream panels).';

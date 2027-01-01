@@ -46,6 +46,7 @@ const CORS = {
   'access-control-allow-headers': 'range, content-type, authorization',
   'access-control-allow-methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'access-control-expose-headers': 'content-length, content-range, content-type, x-final-url, x-proxy-kind, x-proxy-upstream, x-proxy-error',
+  'access-control-allow-private-network': 'true',
   'x-proxy-kind': 'server',
 };
 
@@ -87,7 +88,10 @@ async function proxy(req, res, target) {
   if (looksHls && up.ok) {
     const text = await up.text();
     if (text.includes('#EXT-X-')) {
-      const body = rewriteHls(text, finalUrl);
+      const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const selfProxy = fwdHost ? `${fwdProto || (tls ? 'https' : 'http')}://${fwdHost}/proxy` : '/proxy';
+      const body = rewriteHls(text, finalUrl, selfProxy);
       delete out['content-length'];
       res.writeHead(up.status, { ...out, 'content-type': 'application/vnd.apple.mpegurl' });
       return res.end(body);
@@ -102,8 +106,8 @@ async function proxy(req, res, target) {
   Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
 }
 
-function rewriteHls(text, base) {
-  const wrap = (u) => `/proxy?url=${encodeURIComponent(new URL(u, base).href)}`;
+function rewriteHls(text, base, proxyBase = '/proxy') {
+  const wrap = (u) => `${proxyBase}?url=${encodeURIComponent(new URL(u, base).href)}`;
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (!t) return line;

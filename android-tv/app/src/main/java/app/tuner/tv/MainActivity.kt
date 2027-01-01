@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -32,14 +33,21 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
+    private val localProxy = LocalProxyServer()
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var failed = false
+
+    private class LocalProxyBridge(private val proxy: LocalProxyServer) {
+        @JavascriptInterface
+        fun baseUrl(): String = proxy.baseUrl
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        localProxy.start()
 
         root = FrameLayout(this).apply { setBackgroundColor(PLASTER) }
         web = WebView(this).apply {
@@ -60,6 +68,7 @@ class MainActivity : Activity() {
             userAgentString = "$userAgentString TunerTV"
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        web.addJavascriptInterface(LocalProxyBridge(localProxy), "TunerLocalProxy")
 
         val appHost = Uri.parse(BuildConfig.APP_URL).host
         web.webViewClient = object : WebViewClient() {
@@ -72,7 +81,7 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url
                 val path = u.path ?: ""
-                if (request.method == "GET" && u.host == Uri.parse(BuildConfig.APP_URL).host && path.startsWith("/decoder/")) {
+                if (request.method == "GET" && u.host == appHost && path.startsWith("/decoder/")) {
                     try {
                         val mime = if (path.endsWith(".js")) "text/javascript" else "application/octet-stream"
                         val headers = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "public, max-age=31536000")
@@ -163,5 +172,5 @@ class MainActivity : Activity() {
 
     override fun onResume() { super.onResume(); web.onResume() }
     override fun onPause() { web.onPause(); super.onPause() }
-    override fun onDestroy() { web.destroy(); super.onDestroy() }
+    override fun onDestroy() { localProxy.stop(); web.destroy(); super.onDestroy() }
 }
