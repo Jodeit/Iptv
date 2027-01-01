@@ -56,33 +56,8 @@ export class StreamPlayer {
 
   metrics() { return this.health.metrics(); }
 
-  cancelRebuffer() {
-    if (this._rebufferTimer) { clearInterval(this._rebufferTimer); this._rebufferTimer = 0; }
-    this._rebuffering = false;
-  }
-
-  holdLiveBuffer(token) {
-    if (this._rebuffering) return;
-    const target = Math.min(2.5, bufferLevel.tsPreroll || 2.5);
-    this._rebuffering = true;
-    this._lastRebufferAt = Date.now();
-    const v = this.video;
-    v.pause?.();
-    const started = Date.now();
-    this._rebufferTimer = setInterval(() => {
-      if (token !== this.token || !this._rebuffering) { this.cancelRebuffer(); return; }
-      if (this.bufferedAhead() >= target || Date.now() - started >= 3500) {
-        this.cancelRebuffer();
-        if (token === this.token) v.play?.()?.catch?.(() => {});
-      }
-    }, 150);
-  }
-
   destroy() {
     clearInterval(this.watchdog);
-    this.cancelRebuffer();
-    this._rebufferCleanup?.();
-    this._rebufferCleanup = null;
     this._cleanup?.();
     this._cleanup = null;
     this.mediaInfo = null;
@@ -297,19 +272,25 @@ export class StreamPlayer {
     throw new Error(`no picture after ${ms / 1000}s (ready state ${v.readyState}, ${v.videoWidth}×${v.videoHeight}, ${buf.toFixed(1)}s buffered)`);
   }
 
-  // Reconnects when playback freezes for 20s (or the engine reports a fatal error), up to
-  // three times per channel, instead of leaving a dead picture on screen.
+  // Reconnects when playback freezes (or a live stream ends cleanly at EOF), up to
+  // three consecutive times per channel, resetting the retry counter after 60 s of smooth playback.
   watch(token) {
     clearInterval(this.watchdog);
-    let last = this.video.currentTime;
-    let stalled = 0;
+    let st = { last: this.video.currentTime, stalled: 0, smooth: 0 };
     this.watchdog = setInterval(() => {
       if (token !== this.token) return clearInterval(this.watchdog);
       const v = this.video;
-      if ((v.paused && !this._rebuffering) || v.currentTime !== last || v.webkitCurrentPlaybackTargetIsWireless) { last = v.currentTime; stalled = 0; return; }
-      stalled += 2;
-      const limit = this.lastEngine === 'mpegts' ? 12 : 20;
-      if (stalled >= limit) this.recover(token, 'stream stalled');
+      const next = stepWatchdog(st, {
+        live: this.live,
+        paused: v.paused,
+        ended: v.ended,
+        currentTime: v.currentTime,
+        wireless: v.webkitCurrentPlaybackTargetIsWireless,
+        engine: this.lastEngine,
+      });
+      st = next.state;
+      if (next.resetReconnects && this.reconnects > 0) this.reconnects = 0;
+      if (next.recover) this.recover(token, next.recover);
     }, 2000);
   }
 
@@ -352,7 +333,6 @@ export class StreamPlayer {
   // (HLS sync position or a live seekable range), otherwise reconnects cleanly to live.
   goLive() {
     if (!this.live) return null;
-    this.cancelRebuffer();
     const v = this.video;
     if (this.hls && Number.isFinite(this.hls.liveSyncPosition) && this.hls.liveSyncPosition > 0) {
       v.currentTime = this.hls.liveSyncPosition;
@@ -580,16 +560,6 @@ export class StreamPlayer {
       });
       this.ts = p;
       const v = this.video;
-      const onWaitingRebuffer = () => {
-        if (token === this.token && this.live && this.lastEngine === 'mpegts'
-          && !this._rebuffering && !v.paused && this.bufferedAhead() < 0.6
-          && Date.now() - (this._lastRebufferAt || 0) >= 8000) {
-          this.holdLiveBuffer(token);
-        }
-      };
-      this._rebufferCleanup?.();
-      v.addEventListener('waiting', onWaitingRebuffer);
-      this._rebufferCleanup = () => v.removeEventListener('waiting', onWaitingRebuffer);
       p.on(mpegts.Events.MEDIA_INFO, (info) => {
         if (token !== this.token || !info) return;
         this.mediaInfo = {
@@ -639,17 +609,16 @@ export class StreamPlayer {
         if (settled) return;
         settled = true;
         cleanup();
-        this._rebufferCleanup?.();
-        this._rebufferCleanup = null;
         reject(new Error('mpegts timeout'));
       }, 15000);
+      p.on(mpegts.Events.LOADING_COMPLETE, () => {
+        if (started && settled && token === this.token && this.live) this.recover(token, 'stream ended');
+      });
       p.on(mpegts.Events.ERROR, (type, detail, info) => {
         if (started && settled) return this.recover(token, `${type}: ${detail}`);
         if (settled) return;
         settled = true;
         cleanup();
-        this._rebufferCleanup?.();
-        this._rebufferCleanup = null;
         const extra = info?.code > 0 ? ` (HTTP ${info.code})` : info?.msg ? ` (${info.msg})` : '';
         reject(new Error(`${type}: ${detail}${extra}`));
       });
@@ -708,6 +677,25 @@ function rememberStreamPref(url, shape) {
 }
 
 const ENGINE_NAMES = { hlsjs: 'HLS', mpegts: 'MPEG-TS', native: 'built-in player', mkv: 'MKV remux' };
+
+export function stepWatchdog(state, { live = false, paused = false, ended = false, currentTime = 0, wireless = false, engine = '', stepSecs = 2 } = {}) {
+  if (live && ended) {
+    return { state: { last: currentTime, stalled: 0, smooth: 0 }, recover: 'stream ended', resetReconnects: false };
+  }
+  if (wireless) {
+    return { state: { last: currentTime, stalled: 0, smooth: 0 }, recover: null, resetReconnects: false };
+  }
+  if (paused) {
+    return { state: { last: currentTime, stalled: 0, smooth: 0 }, recover: null, resetReconnects: false };
+  }
+  if (currentTime !== state.last) {
+    const smooth = (state.smooth || 0) + stepSecs;
+    return { state: { last: currentTime, stalled: 0, smooth }, recover: null, resetReconnects: smooth >= 60 };
+  }
+  const stalled = (state.stalled || 0) + stepSecs;
+  const limit = engine === 'mpegts' ? 12 : 20;
+  return { state: { last: currentTime, stalled, smooth: 0 }, recover: stalled >= limit ? 'stream stalled' : null, resetReconnects: false };
+}
 
 export function tuningOverlayState(prev, { channelId = null, channelName = '', hasPicture = false, canShow = false, now = Date.now() } = {}) {
   let state = prev ? { ...prev } : { channelId: null, hadPicture: false, waitStartedAt: 0 };

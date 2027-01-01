@@ -2179,7 +2179,6 @@ function togglePlay() {
   if (!state.current) { if (state.filtered[0]) play(state.filtered[0]); return; }
   // This page is the TV's remote, unless the picture is playing here (a session Chrome joined in the background)
   if (castCtl.connected && !(video.readyState >= 2 && (video.currentSrc || video.src))) { castCtl.playOrPause(); return; }
-  player.cancelRebuffer();
   if (video.paused) video.play().catch(() => {}); else video.pause();
 }
 
@@ -3001,7 +3000,10 @@ window.o3xr = {
       const all = streamCandidates(ch);
       const wantHls = engine === 'hlsjs';
       const ordered = [...all].sort((a, b) => (wantHls ? isHls(b.hint || b.src) - isHls(a.hint || a.src) : isHls(a.hint || a.src) - isHls(b.hint || b.src)));
-      return player.load(ordered, { live: true, keepReport: true, engine }).catch(() => false);
+      logEvent('play', `↻ switching ${ch.name} to ${engine}`, { playlist: state.source?.name || null, engine }, { dedupe: false });
+      const ok = await player.load(ordered, { live: true, keepReport: true, engine }).catch(() => false);
+      logEvent('play', `${ok ? '✓ switched' : '✗ switch failed'} ${ch.name} → ${engine}`, { playlist: state.source?.name || null, engine, via: player.lastVia || null }, { dedupe: false });
+      return ok;
     },
     // A Matroska file the built-in player plays without sound (E-AC-3, DTS…): play it through the MKV remuxer, which
     // converts that audio. Falls back to the built-in player if the remuxer cannot take it. → true if sound should work

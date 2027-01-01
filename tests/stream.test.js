@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { StreamPlayer, reorderReconnectSources, computeFrameStats, tuningOverlayState } from '../js/stream.js';
+import { StreamPlayer, reorderReconnectSources, computeFrameStats, tuningOverlayState, stepWatchdog } from '../js/stream.js';
 
 function playerForRecovery(live) {
   const player = Object.create(StreamPlayer.prototype);
@@ -187,34 +187,34 @@ test('tuningOverlayState resets per stall and points to provider or network inst
   assert.equal(r.title, 'Tuning to TBS HD…');
 });
 
-test('holdLiveBuffer pauses until cushion refills and cancelRebuffer aborts cleanly', async () => {
-  const player = playerForRecovery(true);
-  let paused = false;
-  let played = 0;
-  let ahead = 0.2;
-  player.video = {
-    pause: () => { paused = true; },
-    play: () => { paused = false; played++; return Promise.resolve(); },
-  };
-  player.bufferedAhead = () => ahead;
+test('stepWatchdog recovers live EOF even when paused and resets reconnects after 60s smooth playback', () => {
+  // Live stream hits EOF (browsers set ended=true AND paused=true) -> must recover instead of ignoring as user-paused
+  const eof = stepWatchdog({ last: 42, stalled: 0, smooth: 20 }, { live: true, paused: true, ended: true, currentTime: 42, engine: 'mpegts' });
+  assert.equal(eof.recover, 'stream ended');
+  assert.equal(eof.state.smooth, 0);
 
-  player.holdLiveBuffer(1);
-  assert.equal(paused, true);
-  assert.equal(player._rebuffering, true);
+  // User pause (not ended) -> never recover
+  const userPause = stepWatchdog({ last: 42, stalled: 10, smooth: 0 }, { live: true, paused: true, ended: false, currentTime: 42, engine: 'mpegts' });
+  assert.equal(userPause.recover, null);
+  assert.equal(userPause.state.stalled, 0);
 
-  // Buffer refills to target (3.5s) -> resumes playback and clears _rebuffering
-  ahead = 3.6;
-  await new Promise((r) => setTimeout(r, 220));
-  assert.equal(player._rebuffering, false);
-  assert.equal(paused, false);
-  assert.equal(played, 1);
+  // MPEG-TS stalls trigger recovery at 12s
+  let st = { last: 10, stalled: 0, smooth: 0 };
+  for (let i = 0; i < 5; i++) {
+    const r = stepWatchdog(st, { live: true, paused: false, ended: false, currentTime: 10, engine: 'mpegts' });
+    assert.equal(r.recover, null);
+    st = r.state;
+  }
+  const hit = stepWatchdog(st, { live: true, paused: false, ended: false, currentTime: 10, engine: 'mpegts' });
+  assert.equal(hit.recover, 'stream stalled');
 
-  // cancelRebuffer clears an active hold without calling play()
-  ahead = 0.1;
-  player.holdLiveBuffer(1);
-  assert.equal(player._rebuffering, true);
-  player.cancelRebuffer();
-  assert.equal(player._rebuffering, false);
-  await new Promise((r) => setTimeout(r, 220));
-  assert.equal(played, 1);
+  // 60s of advancing currentTime requests reconnect counter reset
+  st = { last: 0, stalled: 0, smooth: 0 };
+  let resetSeen = false;
+  for (let i = 1; i <= 30; i++) {
+    const r = stepWatchdog(st, { live: true, paused: false, ended: false, currentTime: i * 2, engine: 'mpegts' });
+    st = r.state;
+    if (r.resetReconnects) resetSeen = true;
+  }
+  assert.equal(resetSeen, true);
 });
