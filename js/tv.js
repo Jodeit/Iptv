@@ -715,7 +715,10 @@ function initTV() {
   function paintVersion() {
     if (verEl) {
       verEl.classList.toggle('new', updateReady);
-      verEl.textContent = updateReady ? `Update ${latest && latest !== VERSION ? `to ${latest} ` : ''}ready: press OK` : `Tuner ${VERSION}${window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : ''} ↻`;
+      verEl.textContent = updateReady
+        ? `Update ${latest && latest !== VERSION ? `to ${latest} ` : ''}ready: press OK`
+        : `v${VERSION}${window.__tunerHeadset ? ` · ${window.__tunerHeadset}` : ''}`;
+      verEl.title = updateReady ? 'Install update' : `Tuner v${VERSION} — click to reload`;
     }
     osd.classList.toggle('update', updateReady);
     const clock = home.querySelector('.tvh-clock');
@@ -3233,7 +3236,7 @@ function initTV() {
       const labels = T().faultLabels || {};
       const diag = si.diagnosis;
       const altEng = live ? (T().altLiveEngine?.() || '') : '';
-      menu = `<div class="tvc-menu tvc-info"><h3>Stream info</h3><dl class="tvi-grid">
+      menu = `<div class="tvc-menu tvc-info"><h3>Stream info <small>v${esc(VERSION)}</small></h3><dl class="tvi-grid">
         ${si.playlist ? row('Playlist', esc(si.playlist)) : ''}
         ${row('Playing with', `${esc(ENG[si.engine] || si.engine || 'Built-in player')}${viaLabel ? ` (${esc(viaLabel)})` : ''}${converted ? ' · audio converted for this TV' : ''}`)}
         ${row('Picture', si.w ? `${si.w}×${si.h}${m?.fps ? ` · ${m.fps.toFixed(1)} fps` : ''}${si.videoBytes > 0 ? ' · decoding' : ''}` : 'not started', 'tvi-pic')}

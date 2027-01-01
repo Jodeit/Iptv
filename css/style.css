@@ -963,9 +963,8 @@ html.tv.guide-mode .tvh-cap small { color: #8a7d68; font-size: 13px; }
 html.tv.guide-mode .tvh-cap .prog { display: block; height: 4px; border-radius: 2px; background: rgba(60,50,30,.15); }
 html.tv.guide-mode .tvh-cap .prog u { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 
-/* Guide window: the list is narrower, so keep tabs on one line, hide the version tag, and use two tiles across */
+/* Guide window: the list is narrower, so keep tabs on one line and use two tiles across */
 html.tv.guide-mode .tvh-tab { white-space: nowrap; padding-left: 14px; padding-right: 14px; }
-html.tv.guide-mode .tvh-version { display: none; }
 html.tv.guide-mode .tvh-body.grid:not(.posters) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.tv.guide-mode .tvh-body.grid.posters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 html.tv.guide-mode .tvh-body.grid .tvh-row.game .tn { font-size: 19px; }
@@ -1085,6 +1084,8 @@ html.tv .toast { z-index: 120; }
 
 /* Stream info: a centred card with a tidy two-column list */
 .tvc-menu.tvc-info { position: fixed; left: 50%; top: auto; right: auto; bottom: 175px; transform: translateX(-50%); width: min(740px, 90vw); max-width: none; min-width: 0; max-height: calc(100vh - 195px); z-index: 99; padding: 14px 20px 12px; gap: 8px; }
+.tvc-info h3 { display: flex; justify-content: space-between; align-items: baseline; }
+.tvc-info h3 small { font-size: 12px; font-weight: 600; opacity: .7; letter-spacing: .02em; text-transform: none; }
 .tvi-grid { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 5px 16px; margin: 0; align-items: baseline; }
 .tvi-grid dt { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #8a6a3a; font-weight: 700; }
 .tvi-grid dd { margin: 0; font-size: 16px; line-height: 1.25; color: var(--text); overflow-wrap: anywhere; }
@@ -1982,11 +1983,10 @@ html.tv:not(.tv-web) .tvh-tab .ti { display: inline-flex; }
 html.tv:not(.tv-web) .tvh-tab .ti svg { width: 21px; height: 21px; }
 html.tv:not(.tv-web) .tvh-tab .tl { display: none; }
 html.tv:not(.tv-web) .tvh-tab.on .tl { display: inline; }
-html.tv:not(.tv-web) .tvh-version { margin: 0 6px 0 10px; font-size: 13px; }
+html.tv:not(.tv-web) .tvh-version { margin: 0 4px 0 8px; padding: 4px 10px; font-size: 13px; white-space: nowrap; opacity: .78; }
+html.tv:not(.tv-web) .tvh-version.new, html.tv:not(.tv-web) .tvh-version:focus { opacity: 1; }
 
 /* TV polish (0.38.1) */
-/* The version only shows in the menu when an update is waiting */
-html.tv:not(.tv-web) .tvh-version:not(.new):not(:focus) { display: none; }
 /* Lists that run past the bottom fade out instead of cutting a row in half */
 html.tv:not(.tv-web) .tvh-body:not(.sports):not(.dash), html.tv:not(.tv-web) .sp-rail, html.tv:not(.tv-web) .sp-games, html.tv:not(.tv-web) .sp-detail {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
