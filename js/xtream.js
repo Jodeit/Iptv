@@ -49,11 +49,20 @@ export class XtreamLibrary {
     ]);
     const norm = (list) => (Array.isArray(list) ? list : []).map((c) => ({ id: String(c.category_id), name: c.category_name || 'Uncategorized' }));
     this.cats = { live: norm(live), movie: norm(movie), series: norm(series) };
+    this.catMap = {
+      live: new Map(this.cats.live.map((c) => [c.id, c.name])),
+      movie: new Map(this.cats.movie.map((c) => [c.id, c.name])),
+      series: new Map(this.cats.series.map((c) => [c.id, c.name])),
+    };
     return this;
   }
 
   catName(kind, id) {
-    return this.cats[kind].find((c) => c.id === String(id))?.name || 'Uncategorized';
+    if (!this.catMap || this.catMap[kind]?.size !== this.cats[kind].length) {
+      this.catMap = this.catMap || {};
+      this.catMap[kind] = new Map(this.cats[kind].map((c) => [c.id, c.name]));
+    }
+    return this.catMap[kind].get(String(id)) || 'Uncategorized';
   }
 
   // Live channels for the given category ids (null = all, in one request).

@@ -2214,3 +2214,22 @@ html.tv .flat-controls { display: none !important; }
 /* With the control bar open the card keeps clear of it */
 html.tv-web .tvp-body { padding-top: 84px; }
 @media (max-height: 560px) { .tvp-body { padding-top: 40px; } .tvp-body h1 { font-size: 32px; } .tvp-plot { -webkit-line-clamp: 3; } }
+
+/* Disable expensive GPU backdrop-filter blurs on native Android TV / Chromecast */
+html.tv:not(.tv-web) .tvh-tabs,
+html.tv:not(.tv-web) .tvh-chips,
+html.tv:not(.tv-web) .tvh-body,
+html.tv:not(.tv-web) .tvh-info,
+html.tv:not(.tv-web) .tv-osd,
+html.tv:not(.tv-web) .mini-bar,
+html.tv:not(.tv-web) .tv-zap,
+html.tv:not(.tv-web) .tv-tuning {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.tv:not(.tv-web).tv-picture .tvh-tabs,
+html.tv:not(.tv-web).tv-picture .tvh-chips,
+html.tv:not(.tv-web).tv-picture .tvh-body,
+html.tv:not(.tv-web).tv-picture .tvh-info { background: rgba(14,14,16,.92); }
+html.tv:not(.tv-web) .tv-osd { background: rgba(10,10,12,.92); }
+html.tv:not(.tv-web) .tv-zap { background: rgba(10,10,12,.94); }

@@ -314,27 +314,32 @@ function initTV() {
   const dayBtn = { _day: true, id: '__day', name: '' };
   const SCORES = '__scores';
   // A scoreboard arrived: swap "College Football" for the game in the rows already on screen
+  let liveSportsTimer = 0;
   sports.onChange(() => {
-    if (view !== 'now' || !isOpen.home()) return;
-    computeNow(true);
-    if (scoreView()) { // scores changed: redraw the tiles, keeping your place
-      const sig = scoreData.map((x) => x.ch._gkey + x.g.status).join('|');
-      if (sig === scoreSig) return;
-      scoreSig = sig;
-      const at = document.activeElement?.closest?.('.tvh-row')?.dataset.i;
-      if (!chipsEl.contains(document.activeElement)) renderChips();
-      renderBody(false);
-      if (at !== undefined) bodyEl.querySelector(`.tvh-row[data-i="${at}"]`)?.focus();
-      return;
-    }
-    for (const row of bodyEl.querySelectorAll('.tvh-row')) {
-      const ch = listCache[+row.dataset.i], it = ch && nowMap.get(ch);
-      if (!it) continue;
-      if (!row.classList.contains('game')) row.querySelector('b').textContent = titleOf(it);
-      paintRow(row, ch);
-    }
-    const f = document.activeElement?.closest?.('.tvh-row');
-    if (f) paintInfo(listCache[+f.dataset.i]);
+    if (view !== 'now' || !isOpen.home() || document.hidden) return;
+    clearTimeout(liveSportsTimer);
+    liveSportsTimer = setTimeout(() => {
+      if (view !== 'now' || !isOpen.home() || document.hidden) return;
+      computeNow(true);
+      if (scoreView()) { // scores changed: redraw the tiles, keeping your place
+        const sig = scoreData.map((x) => x.ch._gkey + x.g.status).join('|');
+        if (sig === scoreSig) return;
+        scoreSig = sig;
+        const at = document.activeElement?.closest?.('.tvh-row')?.dataset.i;
+        if (!chipsEl.contains(document.activeElement)) renderChips();
+        renderBody(false);
+        if (at !== undefined) bodyEl.querySelector(`.tvh-row[data-i="${at}"]`)?.focus();
+        return;
+      }
+      for (const row of bodyEl.querySelectorAll('.tvh-row')) {
+        const ch = listCache[+row.dataset.i], it = ch && nowMap.get(ch);
+        if (!it) continue;
+        if (!row.classList.contains('game')) row.querySelector('b').textContent = titleOf(it);
+        paintRow(row, ch);
+      }
+      const f = document.activeElement?.closest?.('.tvh-row');
+      if (f) paintInfo(listCache[+f.dataset.i]);
+    }, 250);
   });
   const onRatingArrived = (item) => {
     if (isOpen.detail() && dItem && (!item || item.id === dItem.id)) paintDetail();
@@ -634,12 +639,14 @@ function initTV() {
   // A different channel started: say what it is.
   let lastShown = null;
   setInterval(() => {
+    if (document.hidden) return;
     const c = O()?.state.current;
     if (c && c !== lastShown) { lastShown = c; ready(); showOsd(); }
   }, 400);
 
   // Whether a picture is on screen: with one, Home is frosted glass over it; without, it sits on a wall-coloured backdrop.
   setInterval(() => {
+    if (document.hidden) return;
     const v = T()?.video;
     html.classList.toggle('tv-picture', !!v && !!O().state.current && v.readyState >= 2 && !v.ended && v.videoWidth > 0);
     if (O()) syncPicture();
@@ -666,6 +673,7 @@ function initTV() {
     try { localStorage.setItem('tvWallVars', JSON.stringify(vars)); } catch { /* fine */ }
   }
   setInterval(() => {
+    if (document.hidden) return;
     const w = P()?.doc?.tvWall || '';
     if (w !== wallSeen) { wallSeen = w; applyWall(w); }
   }, 1000);
@@ -729,7 +737,10 @@ function initTV() {
       hold();
     }
   } catch { /* fine */ }
+  let lastUpdateCheck = 0;
   async function checkUpdate(reason = 'timer') {
+    if (reason === 'timer' && Date.now() - lastUpdateCheck < 60_000) return;
+    lastUpdateCheck = Date.now();
     const now = await stamps();
     if (Object.values(now).every((v) => v === null)) return; // offline
     if (!baseline) baseline = now;
@@ -1628,20 +1639,24 @@ function initTV() {
     const w = e.target.closest?.('.sp-watch');
     if (w) { const ch = liveAll().find((x) => String(x.id) === w.dataset.ch); if (ch) playFromHome(ch); }
   });
-  let spSig = '';
+  let spSig = '', spTimer = 0;
   sports.onChange(() => {
-    if (tab !== 'sports' || !isOpen.home()) return;
-    const sig = spGames().map((g) => g.key + g.status).join('|');
-    if (sig === spSig) return;
-    spSig = sig;
-    const a = document.activeElement, k = a?.closest?.('.sp-card')?.dataset.k, lgk = a?.closest?.('.sp-lg')?.dataset.lg, wch = a?.closest?.('.sp-watch')?.dataset.ch;
-    renderSports();
-    const back = k != null ? bodyEl.querySelector(`.sp-card[data-k="${CSS.escape(k)}"]`) : lgk != null ? bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(lgk)}"]`) : wch ? bodyEl.querySelector(`.sp-watch[data-ch="${CSS.escape(wch)}"]`) : null;
-    back?.focus({ preventScroll: true });
+    if (tab !== 'sports' || !isOpen.home() || document.hidden) return;
+    clearTimeout(spTimer);
+    spTimer = setTimeout(() => {
+      if (tab !== 'sports' || !isOpen.home() || document.hidden) return;
+      const sig = spGames().map((g) => g.key + g.status).join('|');
+      if (sig === spSig) return;
+      spSig = sig;
+      const a = document.activeElement, k = a?.closest?.('.sp-card')?.dataset.k, lgk = a?.closest?.('.sp-lg')?.dataset.lg, wch = a?.closest?.('.sp-watch')?.dataset.ch;
+      renderSports();
+      const back = k != null ? bodyEl.querySelector(`.sp-card[data-k="${CSS.escape(k)}"]`) : lgk != null ? bodyEl.querySelector(`.sp-lg[data-lg="${CSS.escape(lgk)}"]`) : wch ? bodyEl.querySelector(`.sp-watch[data-ch="${CSS.escape(wch)}"]`) : null;
+      back?.focus({ preventScroll: true });
+    }, 250);
   });
-  setInterval(() => { if (isOpen.home() && tab === 'sports') sports.wantAll(); }, 30000); // live scores: the boards refresh themselves when asked
+  setInterval(() => { if (!document.hidden && isOpen.home() && tab === 'sports') sports.wantAll(); }, 30000); // live scores: the boards refresh themselves when asked
   setInterval(() => { // the clock, and what's on, while Home sits open
-    if (!isOpen.home() || tab !== 'dash') return;
+    if (document.hidden || !isOpen.home() || tab !== 'dash') return;
     const a = document.activeElement?.closest?.('.dash-tile')?.dataset.go;
     renderDash();
     if (a) bodyEl.querySelector(`.dash-tile[data-go="${a}"]`)?.focus({ preventScroll: true });
@@ -1649,6 +1664,7 @@ function initTV() {
 
   function renderBody(withChips = true) {
     clearTimeout(searchInputTimer);
+    if (tab !== 'vod') { vodIO.disconnect(); ageRun++; }
     if (withChips) renderChips();
     searchRowsEl = null;
     parkSettings();
@@ -2156,7 +2172,11 @@ function initTV() {
       : `${st.message || 'Not synced'} · ${detail}`;
     bar.classList.toggle('on', busy);
   }
-  setInterval(() => { if (isOpen.home() && tab === 'phone') { paintSync(); paintWallPicker(); } }, 400);
+  setInterval(() => {
+    if (document.hidden || !isOpen.home() || tab !== 'phone') return;
+    if (setSec === 'profiles' || setSec === 'playlists') paintSync();
+    if (setSec === 'look') paintWallPicker();
+  }, 400);
   const ageText = (t) => {
     const m = Math.round((Date.now() - t) / 60000);
     return m < 2 ? 'just now' : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
@@ -2233,15 +2253,20 @@ function initTV() {
   mini.innerHTML = `<button data-a="play" aria-label="Pause"></button><button data-a="full" class="mini-name"></button><button data-a="mute" aria-label="Mute"></button>
     <button data-a="move" aria-label="Move to another corner" title="Move (drag, or tap for the next corner)">${ICON.move}</button><button data-a="full" aria-label="Full screen" title="Full screen">${ICON.full}</button><button data-a="close" aria-label="Stop and close" title="Stop and close">${ICON.close}</button>`;
   document.body.append(mini);
+  let miniLast = { paused: null, muted: null, label: null };
   function paintMini() {
     const v = T()?.video, c = O()?.state.current;
     if (!v || !c) return;
-    const pb = mini.querySelector('[data-a="play"]'), mb = mini.querySelector('[data-a="mute"]');
-    pb.innerHTML = v.paused ? ICON.play : ICON.pause; pb.setAttribute('aria-label', v.paused ? 'Play' : 'Pause');
-    mb.innerHTML = v.muted ? ICON.muted : ICON.sound; mb.setAttribute('aria-label', v.muted ? 'Unmute' : 'Mute');
-    const n = mini.querySelector('.mini-name');
     const label = kindOf(c) === 'live' ? (c.clean || cleanName(c.name)) : playLabels(c).title;
-    n.textContent = label; n.title = `${label}: full screen`;
+    if (miniLast.paused === v.paused && miniLast.muted === v.muted && miniLast.label === label) return;
+    const pb = mini.querySelector('[data-a="play"]'), mb = mini.querySelector('[data-a="mute"]');
+    if (miniLast.paused !== v.paused) { pb.innerHTML = v.paused ? ICON.play : ICON.pause; pb.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); }
+    if (miniLast.muted !== v.muted) { mb.innerHTML = v.muted ? ICON.muted : ICON.sound; mb.setAttribute('aria-label', v.muted ? 'Unmute' : 'Mute'); }
+    if (miniLast.label !== label) {
+      const n = mini.querySelector('.mini-name');
+      n.textContent = label; n.title = `${label}: full screen`;
+    }
+    miniLast = { paused: v.paused, muted: v.muted, label };
   }
   function miniFull() {
     if (isOpen.detail()) closeDetail(false);
@@ -2312,14 +2337,18 @@ function initTV() {
     if (miniNow) paintMini();
     if (stage) {
       const clickable = (guide && !!cur) || miniNow;
-      if (clickable) {
-        stage.setAttribute('tabindex', guide ? '0' : '-1');
-        stage.setAttribute('role', 'button');
-        stage.setAttribute('aria-label', 'Return to full-screen playback');
-      } else {
-        stage.removeAttribute('tabindex');
-        stage.removeAttribute('role');
-        stage.removeAttribute('aria-label');
+      const wantTab = clickable ? (guide ? '0' : '-1') : '';
+      if (stage._tTab !== wantTab) {
+        stage._tTab = wantTab;
+        if (clickable) {
+          stage.setAttribute('tabindex', wantTab);
+          stage.setAttribute('role', 'button');
+          stage.setAttribute('aria-label', 'Return to full-screen playback');
+        } else {
+          stage.removeAttribute('tabindex');
+          stage.removeAttribute('role');
+          stage.removeAttribute('aria-label');
+        }
       }
       if (!guide) guidePictureReturn = null;
     }
@@ -2377,14 +2406,14 @@ function initTV() {
       row?.scrollIntoView({ block: 'center' });
     });
   }
-  function closeHome() { menuViaBack = false; closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode();
+  function closeHome() { ageRun++; menuViaBack = false; closeProfileMenu(); home.classList.add('hidden'); document.documentElement.classList.remove('home-open'); guideSession = false; syncGuideMode();
     if (savedNav) { ({ tab, view, group, genre } = savedNav); savedNav = null; } document.activeElement?.blur?.(); }
   // A playlist can finish loading (or change after a sync) while Home is already open: rebuild instead of
   // leaving the old list on screen.
   let libSeen = '';
   const libSig = () => { const l = liveAll(); return `${l.length}|${l[0]?.id}|${l[l.length - 1]?.id}`; };
   setInterval(() => {
-    if (!isOpen.home()) return;
+    if (document.hidden || !isOpen.home()) return;
     const sig = libSig();
     if (sig === libSeen) return;
     if (trace.recent()) trace.note('menu redrawn with the new list', { live: liveAll().length, tab, view });
@@ -2401,7 +2430,7 @@ function initTV() {
   // (keeping focus), and rebuild the list only if you are not in it.
   let nowSig = '', nowSettled = false;
   setInterval(() => {
-    if (!isOpen.home() || tab !== 'live' || view !== 'now') return;
+    if (document.hidden || !isOpen.home() || tab !== 'live' || view !== 'now') return;
     // Once the guide is in, what's on only changes as programmes end: look again every 30 s, not every 1.5 s (going
     // through every channel took a noticeable slice of a Chromecast's time, under your key presses)
     const pr = T().guide.progress();
@@ -2428,7 +2457,7 @@ function initTV() {
   }, 1500);
   // Rows' what's-on lines fill in as guide data arrives.
   setInterval(() => {
-    if (!isOpen.home() || tab !== 'live') return;
+    if (document.hidden || !isOpen.home() || tab !== 'live' || posterView()) return;
     const f = document.activeElement?.closest?.('.tvh-row');
     const at = f ? +f.dataset.i : 0;
     for (const row of bodyEl.querySelectorAll('.tvh-row')) {
@@ -2629,7 +2658,7 @@ function initTV() {
       }
     };
     status();
-    await Promise.all(Array.from({ length: 16 }, worker));
+    await Promise.all(Array.from({ length: 6 }, worker));
     if (ageRun === run) { status(); vodRefresh(); }
   }
   // Titles that now pass the filters: rebuild the grid if you are not in it, else add them to the end
@@ -2657,6 +2686,8 @@ function initTV() {
     }
     return have?.map;
   }
+  const VOD_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
+  const sortName = (x) => (x._sn ??= cleanName(x.name));
   function vodSortBy() {
     const byAdded = (a, b) => (b.added || 0) - (a.added || 0);
     const rank = vodF.sort === 'trending' ? trendRanks(vodKind) || new Map() : null;
@@ -2666,7 +2697,7 @@ function initTV() {
       rt: (a, b) => (T().vod.peek(b)?.rt ?? -1) - (T().vod.peek(a)?.rt ?? -1),
       rating: (a, b) => (b.rating || 0) - (a.rating || 0),
       year: (a, b) => (b.year || 0) - (a.year || 0),
-      title: (a, b) => cleanName(a.name).localeCompare(cleanName(b.name)),
+      title: (a, b) => VOD_COLLATOR.compare(sortName(a), sortName(b)),
     }[vodF.sort];
   }
   function vodList() {
@@ -2705,6 +2736,7 @@ function initTV() {
       if (vodF.age === 0 && ai === -1) vodF.age = ages[0][0];
       if (vodF.age && !T().vod.hasMeta()) { T().toast('Age ratings need a TMDB key: add one in Settings → Account & sync'); }
       if (vodF.age) fetchAges();
+      else ageRun++;
     });
     if (vodF.age) chipsEl.append(el('div', 'tvh-gstatus vod-age', ''));
     // Genres and collections come from the folders the titles were found in
