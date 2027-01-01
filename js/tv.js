@@ -3069,6 +3069,18 @@ function initTV() {
     if (!live && v.duration > 0) { bar.style.width = `${(v.currentTime / v.duration) * 100}%`; l.textContent = fmtDur(v.currentTime); rr.textContent = fmtDur(v.duration); }
     else if (r && r[1] - r[0] > 1) { bar.style.width = `${((v.currentTime - r[0]) / (r[1] - r[0])) * 100}%`; l.textContent = `${Math.max(0, Math.round(r[1] - v.currentTime))}s behind live`; rr.textContent = 'LIVE'; }
     else { bar.style.width = '100%'; l.textContent = ''; rr.textContent = live ? 'LIVE' : ''; }
+    const liveBtn = live ? controls.querySelector('[data-k="live"]') : null;
+    if (liveBtn) {
+      const behind = r && r[1] - r[0] > 1 ? Math.max(0, Math.round(r[1] - v.currentTime)) : 0;
+      liveBtn.classList.toggle('behind', v.paused || behind >= 5);
+      let sm = liveBtn.querySelector('small');
+      if (behind >= 5) {
+        if (!sm) { sm = document.createElement('small'); liveBtn.append(sm); }
+        sm.textContent = `-${behind}s`;
+      } else if (sm) {
+        sm.remove();
+      }
+    }
   }
   function paintControls() {
     const v = T().video, c = O().state.current;
@@ -3087,6 +3099,7 @@ function initTV() {
       cc: 'M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1z',
       info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z', warn: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
       guide: 'M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z',
+      live: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0-6C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z',
       eps: 'M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h9v2H3v-2zm12 0 6 3.5-6 3.5v-7z',
       star: 'M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.6-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z',
       fsOn: 'M3 3h7v2H5v5H3V3zm11 0h7v7h-2V5h-5V3zM3 14h2v5h5v2H3v-7zm16 0h2v7h-7v-2h5v-5z',
@@ -3150,6 +3163,7 @@ function initTV() {
         ${btn('back', 'back', '10 s', '', !canSeek)}
         ${btn('primary', v.paused ? 'play' : 'pause', v.paused ? 'Resume' : 'Pause')}
         ${btn('fwd', 'fwd', '10 s', '', !canSeek)}
+        ${live ? btn('live', 'live', 'Live') : ''}
         ${btn('audio', 'audio', 'Audio', tr.audio.length ? on(tr.audio) || '' : 'one track', !tr.audio.length)}
         ${btn('cc', 'cc', 'Captions', tr.text.length ? on(tr.text) || 'Off' : 'none', !tr.text.length)}
         ${c.kind === 'episode' && c.seriesId ? btn('eps', 'eps', 'Episodes', `S${pad2(c.season)}E${pad2(c.episode)}`) : ''}
@@ -3170,6 +3184,11 @@ function initTV() {
     });
     q('[data-k="back"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.max(rg && live ? rg[0] : 0, x.currentTime - 10); paintControlsBar(); };
     q('[data-k="fwd"]').onclick = () => { const x = T().video, rg = seekRange(); x.currentTime = Math.min(rg ? rg[1] : x.duration || x.currentTime + 10, x.currentTime + 10); paintControlsBar(); };
+    q('[data-k="live"]')?.addEventListener('click', () => {
+      const mode = T().goLive?.();
+      if (mode === 'reload') { closeControls(); T().toast('Jumping back to live…'); }
+      else { paintControls(); controls.querySelector('[data-k="live"]')?.focus(); }
+    });
     q('[data-k="audio"]').onclick = () => { controlsMenu = 'audio'; paintControls(); controls.querySelector('.tvc-opt.on, .tvc-opt')?.focus(); };
     q('[data-k="cc"]').onclick = () => { controlsMenu = 'cc'; paintControls(); controls.querySelector('.tvc-opt.on, .tvc-opt')?.focus(); };
     q('[data-k="eps"]')?.addEventListener('click', () => {

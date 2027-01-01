@@ -59,3 +59,55 @@ test('repeated live MPEG-TS stalls switch reconnect priority to HLS', () => {
   assert.equal(noHls.switchedToHls, false);
   assert.equal(noHls.list[0], ts);
 });
+
+test('goLive returns null for non-live VOD playback', () => {
+  const player = playerForRecovery(false);
+  assert.equal(player.goLive(), null);
+});
+
+test('goLive seeks HLS streams to liveSyncPosition, restarts load, and resumes', () => {
+  const player = playerForRecovery(true);
+  let played = false;
+  let loadedFrom = null;
+  player.video = {
+    currentTime: 40,
+    paused: true,
+    play: () => { played = true; return Promise.resolve(); },
+  };
+  player.hls = {
+    liveSyncPosition: 120,
+    startLoad: (pos) => { loadedFrom = pos; },
+  };
+  assert.equal(player.goLive(), 'seek');
+  assert.equal(player.video.currentTime, 120);
+  assert.equal(loadedFrom, -1);
+  assert.equal(played, true);
+});
+
+test('goLive seeks non-HLS streams near seekable end when behind live', () => {
+  const player = playerForRecovery(true);
+  let played = false;
+  player.video = {
+    currentTime: 10,
+    paused: true,
+    ended: false,
+    seekable: { length: 1, start: () => 0, end: () => 45 },
+    play: () => { played = true; return Promise.resolve(); },
+  };
+  assert.equal(player.goLive(), 'seek');
+  assert.equal(player.video.currentTime, 44.5);
+  assert.equal(played, true);
+});
+
+test('goLive reloads live sources when no live seekable range is ahead', () => {
+  const player = playerForRecovery(true);
+  player.sources = [{ src: 'http://example.com/live/u/p/1.ts', hint: 'http://example.com/live/u/p/1.ts' }];
+  player.video = {
+    currentTime: 10,
+    paused: true,
+    ended: false,
+    seekable: { length: 0 },
+  };
+  assert.equal(player.goLive(), 'reload');
+  assert.deepEqual(player.reconnectOptions, { live: true });
+});

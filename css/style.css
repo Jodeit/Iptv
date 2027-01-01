@@ -1109,6 +1109,10 @@ html.tv .toast { z-index: 120; }
 .tvc-btn:disabled { opacity: .4; }
 .tvc-btn:focus, .tvc-opt:focus { outline: none; border-color: var(--espresso); background: var(--espresso); color: #fffaf0; box-shadow: 0 6px 16px rgba(58,40,23,.32), 0 0 0 2px rgba(255,250,240,.85); }
 .tvc-btn[data-k="primary"]:focus { background: var(--oak-dk); border-color: var(--espresso); }
+.tvc-btn[data-k="live"].behind { background: rgba(186,45,35,.12); border-color: rgba(186,45,35,.42); color: #8c1f17; }
+.tvc-btn[data-k="live"].behind svg { fill: #c62828; }
+.tvc-btn[data-k="live"].behind:focus { background: #b71c1c; border-color: #7f1414; color: #fffaf0; }
+.tvc-btn[data-k="live"].behind:focus svg { fill: #fffaf0; }
 .tvc-menu { padding: 10px; gap: 4px; border-radius: 16px; }
 .tvc-menu h3 { margin: 2px 8px 4px; }
 .tvc-opt { padding: 7px 14px; border-radius: 999px; border: 1px solid transparent; background: transparent; font-size: 16px; font-weight: 500; color: var(--espresso); }
@@ -1590,6 +1594,10 @@ html.theme-dark .tvc-btn, html.theme-dark .tvc-opt { background: rgba(255,255,25
 html.theme-dark .tvc-btn[data-k="primary"] { background: var(--gold); color: #141210; }
 html.theme-dark .tvc-btn small, html.theme-dark .tvc-head span, html.theme-dark .tvc-times { color: var(--ink-3); }
 html.theme-dark .tvc-btn:focus, html.theme-dark .tvc-opt:focus { border-color: #fff; box-shadow: none; }
+html.theme-dark .tvc-btn[data-k="live"].behind { background: rgba(239,68,68,.18); border-color: rgba(239,68,68,.55); color: #fecaca; }
+html.theme-dark .tvc-btn[data-k="live"].behind svg { fill: #f87171; }
+html.theme-dark .tvc-btn[data-k="live"].behind:focus { background: #dc2626; border-color: #fff; color: #fff; }
+html.theme-dark .tvc-btn[data-k="live"].behind:focus svg { fill: #fff; }
 html.theme-dark .tvc-opt.on { background: rgba(241,194,107,.16); }
 html.theme-dark .tvc-menu h3, html.theme-dark .tvc-probe { color: var(--gold); }
 /* Scoreboard and film tiles */

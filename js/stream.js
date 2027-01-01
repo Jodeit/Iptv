@@ -311,6 +311,34 @@ export class StreamPlayer {
     this.load(this.sources, { reconnect: true });
   }
 
+  // Jumps a live stream back to the live edge: seeks directly when the player has a live edge
+  // (HLS sync position or a live seekable range), otherwise reconnects cleanly to live.
+  goLive() {
+    if (!this.live) return null;
+    const v = this.video;
+    if (this.hls && Number.isFinite(this.hls.liveSyncPosition) && this.hls.liveSyncPosition > 0) {
+      v.currentTime = this.hls.liveSyncPosition;
+      try { this.hls.startLoad(-1); } catch { /* ignore */ }
+      if (v.paused) v.play?.()?.catch?.(() => {});
+      return 'seek';
+    }
+    const sk = v.seekable;
+    if (sk?.length && !v.ended) {
+      const start = sk.start(0), end = sk.end(sk.length - 1);
+      if (Number.isFinite(end) && end - v.currentTime > 2) {
+        v.currentTime = Math.max(start, end - 0.5);
+        if (v.paused) v.play?.()?.catch?.(() => {});
+        return 'seek';
+      }
+    }
+    if (this.sources?.length) {
+      this.log('↻ jumping back to live');
+      this.load(this.sources, { live: true });
+      return 'reload';
+    }
+    return null;
+  }
+
   // Status while tuning: current step, plus how much video has arrived.
   progress(token, phase, detail = '', frac = null) {
     if (token !== this.token) return;

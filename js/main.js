@@ -2820,6 +2820,7 @@ window.o3xr = {
     nativeVideoControls: flat && device.ios,
     play: (ch) => (kindOf(ch) === 'series' ? openSeries(ch) : play(ch)),
     togglePlay,
+    goLive: () => (state.current && kindOf(state.current) === 'live' ? player.goLive() : null),
     // The mini player's ✕: stop the picture altogether (and don't reopen it on the next launch)
     stop() {
       saveProgress(true);
